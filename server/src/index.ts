@@ -1,8 +1,6 @@
 import { fileURLToPath } from "node:url";
-import Fastify from "fastify";
-import fastifyStatic from "@fastify/static";
-import type { HealthResponse } from "@coldbox/shared";
-import { loadOrCreateKey } from "./key.ts";
+import { buildApp } from "./app.ts";
+import { openStorage } from "./storage.ts";
 
 // Inside the container the server listens on every interface so Docker can
 // forward the port; compose.yaml publishes it on 127.0.0.1 only.
@@ -14,30 +12,20 @@ const webRoot =
 // The named Docker volume is mounted here (compose.yaml).
 const dataDir = process.env.DATA_DIR ?? "/data";
 
-const app = Fastify({ logger: true });
+// Open the database and the key before listening, so a missing volume, a
+// damaged key file, or entries without their key stop startup instead of
+// failing on the first request.
+const storage = await openStorage(dataDir);
 
-// Load the key before listening, so a missing volume or a damaged key file
-// stops startup instead of failing on the first request.
-const encryptionKey = await loadOrCreateKey(dataDir);
+const app = await buildApp({ entries: storage.entries, webRoot, logger: true });
+app.addHook("onClose", async () => storage.db.close());
+
 app.log.info(
-  { keyFile: encryptionKey.path },
-  encryptionKey.created
+  { keyFile: storage.key.path, entries: storage.entries.count() },
+  storage.key.created
     ? "first run: generated a new encryption key"
     : "loaded the existing encryption key",
 );
-
-app.get("/api/health", async (): Promise<HealthResponse> => ({ status: "ok" }));
-
-await app.register(fastifyStatic, { root: webRoot });
-
-// Unknown API routes get a JSON 404; every other path gets the React app,
-// so client-side routes survive a page reload.
-app.setNotFoundHandler((request, reply) => {
-  if (request.url.startsWith("/api/") || request.method !== "GET") {
-    return reply.code(404).send({ error: "Not found" });
-  }
-  return reply.sendFile("index.html");
-});
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {

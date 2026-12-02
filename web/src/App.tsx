@@ -1,22 +1,49 @@
-import { useEffect, useState } from "react";
-import type { HealthResponse } from "@coldbox/shared";
-
-type ServerState = "checking" | "ok" | "unreachable";
+import { useCallback, useEffect, useState } from "react";
+import type { EntrySummary } from "@coldbox/shared";
+import { api, messageOf } from "./api";
+import { EntryItem } from "./EntryItem";
+import { NewEntryForm } from "./NewEntryForm";
 
 export function App() {
-  const [server, setServer] = useState<ServerState>("checking");
+  const [entries, setEntries] = useState<EntrySummary[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      setEntries(await api.listEntries());
+      setLoadError(null);
+    } catch (err) {
+      setLoadError(messageOf(err));
+    }
+  }, []);
 
   useEffect(() => {
-    fetch("/api/health")
-      .then((res) => (res.ok ? (res.json() as Promise<HealthResponse>) : null))
-      .then((body) => setServer(body?.status === "ok" ? "ok" : "unreachable"))
-      .catch(() => setServer("unreachable"));
-  }, []);
+    void refresh();
+  }, [refresh]);
 
   return (
     <main>
       <h1>Coldbox</h1>
-      <p>Server: {server}</p>
+      <NewEntryForm onCreated={refresh} />
+      <section aria-labelledby="entries-heading">
+        <h2 id="entries-heading">Entries</h2>
+        {loadError && (
+          <p role="alert" className="error">
+            {loadError}
+          </p>
+        )}
+        {entries === null ? (
+          !loadError && <p className="muted">Loading…</p>
+        ) : entries.length === 0 ? (
+          <p className="muted">No entries yet.</p>
+        ) : (
+          <ul className="entries">
+            {entries.map((entry) => (
+              <EntryItem key={entry.id} entry={entry} onChanged={refresh} />
+            ))}
+          </ul>
+        )}
+      </section>
     </main>
   );
 }

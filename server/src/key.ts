@@ -14,6 +14,26 @@ export interface StoredKey {
   created: boolean;
 }
 
+export interface LoadKeyOptions {
+  /**
+   * Whether a missing key file may be generated. Pass false when data
+   * encrypted under the key exists: a new key could not decrypt it, so a
+   * missing key file then throws `MissingKeyError`. Defaults to true.
+   */
+  allowCreate?: boolean;
+}
+
+/** Thrown when the key file is missing and `allowCreate` is false. */
+export class MissingKeyError extends Error {
+  readonly path: string;
+
+  constructor(keyPath: string) {
+    super(`The key file ${keyPath} is missing.`);
+    this.name = "MissingKeyError";
+    this.path = keyPath;
+  }
+}
+
 /**
  * Returns the encryption key kept in `dataDir`, generating it on first run.
  *
@@ -21,11 +41,15 @@ export interface StoredKey {
  * wrong length, this throws instead of generating a new key, because a new
  * key could not decrypt anything saved under the old one.
  */
-export async function loadOrCreateKey(dataDir: string): Promise<StoredKey> {
+export async function loadOrCreateKey(
+  dataDir: string,
+  { allowCreate = true }: LoadKeyOptions = {},
+): Promise<StoredKey> {
   const keyPath = path.resolve(dataDir, KEY_FILE_NAME);
 
   const existing = await readKey(keyPath);
   if (existing) return { key: existing, path: keyPath, created: false };
+  if (!allowCreate) throw new MissingKeyError(keyPath);
 
   const key = randomBytes(KEY_BYTES);
   if (await writeKeyIfAbsent(keyPath, key)) {
