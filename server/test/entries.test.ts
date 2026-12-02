@@ -4,17 +4,30 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { DecryptionError } from "../src/crypto.ts";
+import type { Lock } from "@coldbox/shared";
+import { DecryptionError, encryptText } from "../src/crypto.ts";
 import { DATABASE_FILE_NAME, openDatabase } from "../src/db.ts";
-import { EntryStore } from "../src/entries.ts";
+import { EntryStore, LockRefusalError } from "../src/entries.ts";
 import { useTempDataDir } from "./helpers.ts";
 
 const dataDir = useTempDataDir("coldbox-entries-");
+const NY = "America/New_York";
 
-function openStore(now?: () => number): { db: DatabaseSync; store: EntryStore } {
+function openStore(
+  now?: () => number,
+  key: Uint8Array = randomBytes(32),
+): { db: DatabaseSync; store: EntryStore } {
   const db = openDatabase(dataDir.path);
-  return { db, store: new EntryStore(db, randomBytes(32), now) };
+  return { db, store: new EntryStore(db, key, { now, timeZone: NY }) };
 }
+
+/** Tuesdays 20:00 to 22:00 in New York. */
+const TUESDAY_EVENINGS: Lock = {
+  type: "schedule",
+  windows: [{ days: [2], start: "20:00", end: "22:00" }],
+};
+const refused = (status: number) => (err: unknown) =>
+  err instanceof LockRefusalError && err.statusCode === status;
 
 test("adds, lists, reveals, edits, renames and deletes an entry", () => {
   let clock = Date.parse("2026-12-01T10:00:00Z");
@@ -25,6 +38,8 @@ test("adds, lists, reveals, edits, renames and deletes an entry", () => {
     assert.equal(created.createdAt, "2026-12-01T10:00:00.000Z");
     assert.equal(created.updatedAt, created.createdAt);
     assert.equal("text" in created, false);
+    assert.deepEqual(created.lock, { type: "none" });
+    assert.equal(created.status.unlocked, true);
 
     assert.deepEqual(store.list(), [created]);
     assert.equal(store.reveal(created.id)?.text, "first password");
@@ -123,6 +138,140 @@ test("a ciphertext moved onto another entry fails to decrypt", () => {
 
     assert.throws(() => store.reveal(b.id), DecryptionError);
     assert.equal(store.reveal(a.id)?.text, "text of A");
+  } finally {
+    db.close();
+  }
+});
+
+test("enforces a schedule lock on reveal, edit and delete, but not on rename", () => {
+  // Tuesday 2026-12-01 at noon in New York, outside the window.
+  let clock = Date.parse("2026-12-01T12:00-05:00");
+  const { db, store } = openStore(() => clock);
+  try {
+    const entry = store.create("Bank", "hunter2", TUESDAY_EVENINGS);
+    assert.deepEqual(entry.status, {
+      on: true,
+      unlocked: false,
+      canTurnOff: false,
+      canTurnOn: false,
+      changesAt: "2026-12-02T01:00:00.000Z",
+    });
+
+    assert.throws(() => store.reveal(entry.id), refused(423));
+    assert.throws(() => store.update(entry.id, { text: "changed" }), refused(423));
+    assert.throws(() => store.update(entry.id, { name: "Both", text: "changed" }), refused(423));
+    assert.throws(() => store.delete(entry.id), refused(423));
+    assert.throws(() => store.turnLockOff(entry.id), refused(423));
+    assert.throws(() => store.setLock(entry.id, { type: "none" }), refused(423));
+    assert.equal(store.update(entry.id, { name: "Savings" })?.name, "Savings");
+    assert.equal(store.count(), 1);
+
+    clock = Date.parse("2026-12-01T20:00-05:00");
+    assert.equal(store.reveal(entry.id)?.text, "hunter2");
+    store.update(entry.id, { text: "hunter3" });
+    assert.equal(store.turnLockOff(entry.id)?.status.on, false);
+
+    // Off, it stays unlocked after the window closes, until turned back on.
+    clock = Date.parse("2026-12-03T12:00-05:00");
+    assert.equal(store.reveal(entry.id)?.text, "hunter3");
+    assert.equal(store.turnLockOn(entry.id)?.status.unlocked, false);
+    assert.throws(() => store.reveal(entry.id), refused(423));
+    assert.equal(store.list()[0]?.status.on, true);
+  } finally {
+    db.close();
+  }
+});
+
+test("an until-date lock can be pushed later while locked, and not earlier", () => {
+  let clock = Date.parse("2026-12-01T12:00-05:00");
+  const { db, store } = openStore(() => clock);
+  try {
+    const lock = (iso: string): Lock => ({ type: "until", until: new Date(iso).toISOString() });
+    const { id } = store.create("Bank", "hunter2", lock("2026-12-10T09:00-05:00"));
+
+    assert.throws(() => store.setLock(id, lock("2026-12-05T09:00-05:00")), refused(423));
+    assert.deepEqual(store.setLock(id, lock("2026-12-20T09:00-05:00"))?.lock, lock("2026-12-20T09:00-05:00"));
+
+    clock = Date.parse("2026-12-19T12:00-05:00");
+    assert.throws(() => store.reveal(id), refused(423));
+    clock = Date.parse("2026-12-20T09:00-05:00");
+    assert.equal(store.reveal(id)?.text, "hunter2");
+    assert.equal(store.delete(id), true);
+  } finally {
+    db.close();
+  }
+});
+
+test("a lock edited in the database file leaves the entry undecryptable, not unlocked", () => {
+  const clock = Date.parse("2026-12-01T12:00-05:00");
+  const { db, store } = openStore(() => clock);
+  try {
+    const until: Lock = { type: "until", until: "2026-12-10T14:00:00.000Z" };
+    const edits: [string, Lock, string, number][] = [
+      ["lock removed", until, '{"type":"none"}', 0],
+      ["date moved earlier", until, '{"type":"until","until":"2026-11-01T14:00:00.000Z"}', 1],
+      ["schedule turned off", TUESDAY_EVENINGS, JSON.stringify(TUESDAY_EVENINGS), 0],
+    ];
+    for (const [label, lock, editedLock, editedOn] of edits) {
+      const { id } = store.create(label, "secret", lock);
+      db.prepare("UPDATE entries SET lock = ?, lock_on = ? WHERE id = ?").run(editedLock, editedOn, id);
+
+      // The lock now looks open, but the text does not decrypt under it.
+      assert.equal(store.list().find((e) => e.id === id)?.status.unlocked, true, label);
+      assert.throws(() => store.reveal(id), DecryptionError, label);
+      // So does any lock change, which has to decrypt the text to seal it again.
+      assert.throws(() => store.setLock(id, TUESDAY_EVENINGS), DecryptionError, label);
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test("each lock change seals the text again under the new lock", () => {
+  let clock = Date.parse("2026-12-01T20:30-05:00");
+  const { db, store } = openStore(() => clock);
+  const sealedOf = (id: string) =>
+    db.prepare("SELECT nonce, ciphertext, tag FROM entries WHERE id = ?").get(id);
+  try {
+    const { id } = store.create("Bank", "hunter2");
+    let before = sealedOf(id);
+    for (const change of [
+      () => store.setLock(id, TUESDAY_EVENINGS),
+      () => store.turnLockOff(id),
+      () => store.turnLockOn(id),
+      () => store.setLock(id, { type: "none" }),
+    ]) {
+      change();
+      const after = sealedOf(id);
+      assert.notDeepEqual(after, before);
+      assert.equal(store.reveal(id)?.text, "hunter2");
+      before = after;
+    }
+    // A change that changes nothing writes nothing.
+    store.turnLockOff(id);
+    assert.deepEqual(sealedOf(id), before);
+  } finally {
+    db.close();
+  }
+});
+
+test("entries saved before locks existed still decrypt", () => {
+  const key = randomBytes(32);
+  const { db, store } = openStore(undefined, key);
+  try {
+    // A row as the previous version wrote it: no lock columns, and only the
+    // id in the associated data.
+    const id = "0b9f3c9e-8a43-4b0e-9a57-1f2d3c4b5a69";
+    const sealed = encryptText(key, "old secret", Buffer.from(`coldbox/entry/v1/${id}`));
+    db.prepare(
+      `INSERT INTO entries (id, name, nonce, ciphertext, tag, created_at, updated_at)
+       VALUES (?, 'Old', ?, ?, ?, 0, 0)`,
+    ).run(id, sealed.nonce, sealed.ciphertext, sealed.tag);
+
+    assert.deepEqual(store.list()[0]?.lock, { type: "none" });
+    assert.equal(store.reveal(id)?.text, "old secret");
+    store.setLock(id, { type: "until", until: "2099-01-01T00:00:00.000Z" });
+    assert.throws(() => store.reveal(id), refused(423));
   } finally {
     db.close();
   }

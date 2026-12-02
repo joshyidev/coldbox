@@ -1,10 +1,18 @@
 import { useState, type FormEvent } from "react";
 import { ENTRY_NAME_MAX_LENGTH, ENTRY_TEXT_MAX_LENGTH } from "@coldbox/shared";
 import { api, messageOf } from "./api";
+import { LockEditor, lockFromDraft, type LockDraft } from "./LockEditor";
 
-export function NewEntryForm({ onCreated }: { onCreated: () => Promise<void> }) {
+interface Props {
+  onCreated: () => Promise<void>;
+  /** The server's time zone, which schedule windows and dates are read in. */
+  timeZone: string;
+}
+
+export function NewEntryForm({ onCreated, timeZone }: Props) {
   const [name, setName] = useState("");
   const [text, setText] = useState("");
+  const [lock, setLock] = useState<LockDraft>({ type: "none" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -13,9 +21,10 @@ export function NewEntryForm({ onCreated }: { onCreated: () => Promise<void> }) 
     setBusy(true);
     setError(null);
     try {
-      await api.createEntry({ name, text });
+      await api.createEntry({ name, text, lock: lockFromDraft(lock, timeZone) });
       setName("");
       setText("");
+      setLock({ type: "none" });
       await onCreated();
     } catch (err) {
       setError(messageOf(err));
@@ -51,6 +60,7 @@ export function NewEntryForm({ onCreated }: { onCreated: () => Promise<void> }) 
           spellCheck={false}
         />
       </label>
+      <LockEditor draft={lock} onChange={setLock} timeZone={timeZone} />
       {error && (
         <p role="alert" className="error">
           {error}

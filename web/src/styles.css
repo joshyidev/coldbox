@@ -140,3 +140,78 @@ button:disabled {
 .danger {
   color: #d32f2f;
 }
+
+.lock-status {
+  margin: 0 0 0.75rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.lock-status.is-locked {
+  color: #b26a00;
+}
+
+.lock-status.is-unlocked {
+  color: #2e7d32;
+}
+
+.lock-actions {
+  margin-top: 0.5rem;
+}
+
+.lock-editor {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.lock-editor p {
+  margin: 0;
+}
+
+.lock-editor select {
+  font: inherit;
+  padding: 0.3rem 0.4rem;
+  justify-self: start;
+}
+
+.lock-form {
+  display: grid;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+
+.lock-form p {
+  margin: 0;
+}
+
+.window {
+  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem 0.75rem;
+  margin: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+}
+
+label.day {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+label.day > span {
+  font-weight: normal;
+}
+
+.times {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.5rem 1rem;
+}

@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { DATABASE_FILE_NAME, openDatabase } from "./db.ts";
-import { countEntries, EntryStore } from "./entries.ts";
+import { countEntries, EntryStore, type EntryStoreOptions } from "./entries.ts";
 import { loadOrCreateKey, MissingKeyError, type StoredKey } from "./key.ts";
 
 export interface Storage {
@@ -17,7 +17,10 @@ export interface Storage {
  * If entries exist, this throws instead: a new key could not decrypt them,
  * and starting anyway would make them look lost.
  */
-export async function openStorage(dataDir: string): Promise<Storage> {
+export async function openStorage(
+  dataDir: string,
+  options: EntryStoreOptions = {},
+): Promise<Storage> {
   const db = openDatabase(dataDir);
   try {
     const entryCount = countEntries(db);
@@ -34,7 +37,7 @@ export async function openStorage(dataDir: string): Promise<Storage> {
         { cause: err },
       );
     }
-    return { db, key, entries: new EntryStore(db, key.key) };
+    return { db, key, entries: new EntryStore(db, key.key, options) };
   } catch (err) {
     db.close();
     throw err;

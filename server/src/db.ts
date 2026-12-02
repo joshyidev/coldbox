@@ -21,6 +21,11 @@ const MIGRATIONS: readonly string[] = [
      created_at INTEGER NOT NULL,
      updated_at INTEGER NOT NULL
    ) STRICT`,
+  // Each entry's lock, as JSON (locks.ts), and whether it is on. Both are
+  // bound to the ciphertext as associated data (entries.ts), so editing them
+  // here leaves the entry undecryptable rather than unlocked.
+  `ALTER TABLE entries ADD COLUMN lock TEXT NOT NULL DEFAULT '{"type":"none"}';
+   ALTER TABLE entries ADD COLUMN lock_on INTEGER NOT NULL DEFAULT 0 CHECK (lock_on IN (0, 1));`,
 ];
 
 /** Opens (creating if needed) the SQLite database in `dataDir` and brings its schema up to date. */

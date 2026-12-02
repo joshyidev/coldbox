@@ -79,3 +79,19 @@ test("the server process exits with an error when entries have no key", async ()
   assert.match(stderr, /Refusing to start/);
   assert.deepEqual(await readdir(dataDir.path), [DATABASE_FILE_NAME]);
 });
+
+test("the server process exits with an error for a time zone it does not know", async () => {
+  const entryPoint = fileURLToPath(new URL("../src/index.ts", import.meta.url));
+  const child = spawn(process.execPath, [entryPoint], {
+    env: { ...process.env, DATA_DIR: dataDir.path, HOST: "127.0.0.1", PORT: "0", TZ: "Mars/Olympus" },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+  const exitCode = await new Promise<number | null>((resolve) => child.on("exit", resolve));
+
+  assert.notEqual(exitCode, 0);
+  assert.match(stderr, /TZ is set to "Mars\/Olympus", which is not a time zone name/);
+  // It stopped before opening storage.
+  assert.deepEqual(await readdir(dataDir.path), []);
+});

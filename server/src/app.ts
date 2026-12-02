@@ -9,10 +9,12 @@ import {
   type HealthResponse,
   type ListEntriesResponse,
   type RevealedEntry,
+  type SetLockRequest,
   type UpdateEntryRequest,
 } from "@coldbox/shared";
 import { DecryptionError } from "./crypto.ts";
-import type { EntryStore } from "./entries.ts";
+import { DamagedEntryError, LockRefusalError, type EntryStore } from "./entries.ts";
+import { parseLock } from "./locks.ts";
 
 export interface AppOptions {
   entries: EntryStore;
@@ -43,6 +45,9 @@ const idParamsSchema = {
   required: ["id"],
   properties: { id: { type: "string" } },
 } as const;
+// Only the outline is checked here; parseLock checks the rest and says what
+// is wrong in plain words.
+const lockSchema = { type: "object" } as const;
 
 export async function buildApp({ entries, webRoot, logger = false }: AppOptions) {
   const app: FastifyInstance = Fastify({ logger });
@@ -56,8 +61,14 @@ export async function buildApp({ entries, webRoot, logger = false }: AppOptions)
   });
 
   app.setErrorHandler((err, request, reply) => {
-    if (err instanceof DecryptionError) {
-      request.log.error({ err }, "decryption failed");
+    if (err instanceof LockRefusalError) {
+      return reply.code(err.statusCode).send({
+        error: err.message,
+        ...(err.unlocksAt !== undefined && { unlocksAt: new Date(err.unlocksAt).toISOString() }),
+      } satisfies ErrorResponse);
+    }
+    if (err instanceof DecryptionError || err instanceof DamagedEntryError) {
+      request.log.error({ err }, "stored entry could not be read");
       return reply.code(500).send({ error: err.message } satisfies ErrorResponse);
     }
     const status = statusCodeOf(err);
@@ -73,6 +84,7 @@ export async function buildApp({ entries, webRoot, logger = false }: AppOptions)
 
   app.get("/api/entries", async (): Promise<ListEntriesResponse> => ({
     entries: entries.list(),
+    timeZone: entries.timeZone,
   }));
 
   app.post<{ Body: CreateEntryRequest }>(
@@ -83,18 +95,21 @@ export async function buildApp({ entries, webRoot, logger = false }: AppOptions)
           type: "object",
           required: ["name", "text"],
           additionalProperties: false,
-          properties: { name: nameSchema, text: textSchema },
+          properties: { name: nameSchema, text: textSchema, lock: lockSchema },
         },
       },
     },
     async (request, reply): Promise<EntrySummary> => {
+      const { name, text, lock } = request.body;
+      const entry = entries.create(name, text, lock === undefined ? undefined : parseLock(lock));
       reply.code(201);
-      return entries.create(request.body.name, request.body.text);
+      return entry;
     },
   );
 
   // A POST rather than a GET: revealing text is an action (step 7 logs it),
-  // and a GET could be prefetched or cached.
+  // and a GET could be prefetched or cached. A locked entry gets a 423 that
+  // says what the lock still needs.
   app.post<{ Params: { id: string } }>(
     "/api/entries/:id/reveal",
     { schema: { params: idParamsSchema } },
@@ -133,6 +148,41 @@ export async function buildApp({ entries, webRoot, logger = false }: AppOptions)
       return reply.code(204).send();
     },
   );
+
+  app.put<{ Params: { id: string }; Body: SetLockRequest }>(
+    "/api/entries/:id/lock",
+    {
+      schema: {
+        params: idParamsSchema,
+        body: {
+          type: "object",
+          required: ["lock"],
+          additionalProperties: false,
+          properties: { lock: lockSchema },
+        },
+      },
+    },
+    async (request, reply): Promise<EntrySummary | ErrorResponse> => {
+      const entry = entries.setLock(request.params.id, parseLock(request.body.lock));
+      if (!entry) return reply.code(404).send(noSuchEntry);
+      return entry;
+    },
+  );
+
+  for (const [path, change] of [
+    ["off", (id: string) => entries.turnLockOff(id)],
+    ["on", (id: string) => entries.turnLockOn(id)],
+  ] as const) {
+    app.post<{ Params: { id: string } }>(
+      `/api/entries/:id/lock/${path}`,
+      { schema: { params: idParamsSchema } },
+      async (request, reply): Promise<EntrySummary | ErrorResponse> => {
+        const entry = change(request.params.id);
+        if (!entry) return reply.code(404).send(noSuchEntry);
+        return entry;
+      },
+    );
+  }
 
   if (webRoot !== undefined) {
     await app.register(fastifyStatic, { root: webRoot });

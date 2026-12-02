@@ -4,7 +4,8 @@ import {
   ENTRY_TEXT_MAX_LENGTH,
   type EntrySummary,
 } from "@coldbox/shared";
-import { api, messageOf } from "./api";
+import { api, formatTime, messageOf } from "./api";
+import { draftFromLock, LockEditor, lockFromDraft, type LockDraft } from "./LockEditor";
 
 type TextView =
   | { kind: "hidden" }
@@ -13,16 +14,28 @@ type TextView =
 
 interface Props {
   entry: EntrySummary;
+  /** The server's time zone, which schedule windows and dates are read in. */
+  timeZone: string;
   /** Called after a change, so the list can reload. */
   onChanged: () => Promise<void>;
 }
 
-export function EntryItem({ entry, onChanged }: Props) {
+export function EntryItem({ entry, timeZone, onChanged }: Props) {
   const [view, setView] = useState<TextView>({ kind: "hidden" });
   const [renameDraft, setRenameDraft] = useState<string | null>(null);
+  const [lockDraft, setLockDraft] = useState<LockDraft | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const { unlocked } = entry.status;
+  const lockedTitle = unlocked ? undefined : "The entry is locked.";
+
+  // When the entry locks (a window closes, or the lock is turned on), the
+  // text leaves the screen.
+  useEffect(() => {
+    if (!unlocked) setView({ kind: "hidden" });
+  }, [unlocked]);
 
   useEffect(() => {
     if (!notice) return;
@@ -92,6 +105,24 @@ export function EntryItem({ entry, onChanged }: Props) {
     });
   };
 
+  const saveLock = (event: FormEvent) => {
+    event.preventDefault();
+    if (lockDraft === null) return;
+    const draft = lockDraft;
+    void run(async () => {
+      await api.setLock(entry.id, lockFromDraft(draft, timeZone));
+      setLockDraft(null);
+      setNotice("Lock saved");
+      await onChanged();
+    });
+  };
+
+  const switchLock = (change: (id: string) => Promise<EntrySummary>) =>
+    run(async () => {
+      await change(entry.id);
+      await onChanged();
+    });
+
   return (
     <li className="card entry">
       {renameDraft === null ? (
@@ -120,6 +151,10 @@ export function EntryItem({ entry, onChanged }: Props) {
           </button>
         </form>
       )}
+
+      <p className={`lock-status ${unlocked ? "is-unlocked" : "is-locked"}`}>
+        {describeLock(entry, timeZone)}
+      </p>
 
       {view.kind === "shown" && <pre className="entry-text">{view.text}</pre>}
 
@@ -152,14 +187,14 @@ export function EntryItem({ entry, onChanged }: Props) {
               Hide
             </button>
           ) : (
-            <button type="button" onClick={show} disabled={busy}>
+            <button type="button" onClick={show} disabled={busy || !unlocked} title={lockedTitle}>
               Show
             </button>
           )}
-          <button type="button" onClick={copy} disabled={busy}>
+          <button type="button" onClick={copy} disabled={busy || !unlocked} title={lockedTitle}>
             Copy
           </button>
-          <button type="button" onClick={startEdit} disabled={busy}>
+          <button type="button" onClick={startEdit} disabled={busy || !unlocked} title={lockedTitle}>
             Edit
           </button>
           <button
@@ -169,7 +204,13 @@ export function EntryItem({ entry, onChanged }: Props) {
           >
             Rename
           </button>
-          <button type="button" className="danger" onClick={remove} disabled={busy}>
+          <button
+            type="button"
+            className="danger"
+            onClick={remove}
+            disabled={busy || !unlocked}
+            title={lockedTitle}
+          >
             Delete
           </button>
           {notice && (
@@ -180,6 +221,57 @@ export function EntryItem({ entry, onChanged }: Props) {
         </div>
       )}
 
+      {lockDraft === null ? (
+        <div className="actions lock-actions">
+          {entry.status.on && (
+            <button
+              type="button"
+              onClick={() => switchLock(api.turnLockOff)}
+              disabled={busy || !entry.status.canTurnOff}
+              title={
+                entry.status.canTurnOff
+                  ? undefined
+                  : entry.lock.type === "until"
+                    ? "This lock turns off by itself when its date passes."
+                    : "The lock can only be turned off inside one of its windows."
+              }
+            >
+              Turn lock off
+            </button>
+          )}
+          {entry.status.canTurnOn && (
+            <button type="button" onClick={() => switchLock(api.turnLockOn)} disabled={busy}>
+              Turn lock on
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setLockDraft(draftFromLock(entry.lock, timeZone))}
+            disabled={busy}
+          >
+            {entry.lock.type === "none" ? "Add a lock" : "Change lock"}
+          </button>
+        </div>
+      ) : (
+        <form className="card lock-form" onSubmit={saveLock}>
+          <LockEditor draft={lockDraft} onChange={setLockDraft} timeZone={timeZone} />
+          {!unlocked && (
+            <p className="muted">
+              While the entry is locked, the lock can only be tightened: windows removed or
+              shortened, or the date moved later.
+            </p>
+          )}
+          <div className="actions">
+            <button type="submit" disabled={busy}>
+              Save lock
+            </button>
+            <button type="button" onClick={() => setLockDraft(null)}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+
       {error && (
         <p role="alert" className="error">
           {error}
@@ -187,6 +279,23 @@ export function EntryItem({ entry, onChanged }: Props) {
       )}
     </li>
   );
+}
+
+/** One line on the lock: whether it is on, and what changes next. */
+function describeLock({ lock, status }: EntrySummary, timeZone: string): string {
+  const when = status.changesAt && formatTime(status.changesAt, timeZone);
+  switch (lock.type) {
+    case "none":
+      return "No lock";
+    case "schedule":
+      if (!status.on) return "Schedule lock is off. Turn it back on to lock the entry.";
+      if (status.unlocked) return when ? `Unlocked: this window closes ${when}` : "Unlocked";
+      return when ? `Locked: the next window opens ${when}` : "Locked: no window opens soon";
+    case "until":
+      return status.on
+        ? `Locked until ${when}`
+        : `Unlocked: the lock ended ${formatTime(lock.until, timeZone)}`;
+  }
 }
 
 /**

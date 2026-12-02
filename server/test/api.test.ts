@@ -3,7 +3,13 @@ import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, test } from "node:test";
 import type { FastifyInstance } from "fastify";
-import type { EntrySummary, ListEntriesResponse, RevealedEntry } from "@coldbox/shared";
+import type {
+  EntrySummary,
+  ErrorResponse,
+  ListEntriesResponse,
+  Lock,
+  RevealedEntry,
+} from "@coldbox/shared";
 import { buildApp } from "../src/app.ts";
 import { openDatabase } from "../src/db.ts";
 import { EntryStore } from "../src/entries.ts";
@@ -12,10 +18,17 @@ import { useTempDataDir } from "./helpers.ts";
 const dataDir = useTempDataDir("coldbox-api-");
 let db: DatabaseSync;
 let app: FastifyInstance;
+/** The fake clock; starts on Tuesday 2026-12-01 at noon in New York. */
+let clock: number;
 
 beforeEach(async () => {
+  clock = Date.parse("2026-12-01T12:00-05:00");
   db = openDatabase(dataDir.path);
-  app = await buildApp({ entries: new EntryStore(db, randomBytes(32)) });
+  const entries = new EntryStore(db, randomBytes(32), {
+    now: () => clock,
+    timeZone: "America/New_York",
+  });
+  app = await buildApp({ entries });
 });
 
 afterEach(async () => {
@@ -23,8 +36,12 @@ afterEach(async () => {
   db.close();
 });
 
-async function createEntry(name: string, text: string): Promise<EntrySummary> {
-  const res = await app.inject({ method: "POST", url: "/api/entries", payload: { name, text } });
+async function createEntry(name: string, text: string, lock?: Lock): Promise<EntrySummary> {
+  const res = await app.inject({
+    method: "POST",
+    url: "/api/entries",
+    payload: { name, text, ...(lock && { lock }) },
+  });
   assert.equal(res.statusCode, 201, res.body);
   return res.json<EntrySummary>();
 }
@@ -35,7 +52,10 @@ test("an entry goes through add, list, reveal, edit, rename and delete", async (
   assert.equal("text" in created, false);
 
   const list = await app.inject({ method: "GET", url: "/api/entries" });
-  assert.deepEqual(list.json<ListEntriesResponse>(), { entries: [created] });
+  assert.deepEqual(list.json<ListEntriesResponse>(), {
+    entries: [created],
+    timeZone: "America/New_York",
+  });
   assert.equal(list.body.includes("hunter2"), false);
 
   const revealed = await app.inject({ method: "POST", url: `/api/entries/${created.id}/reveal` });
@@ -76,6 +96,9 @@ test("unknown entries get a 404 on every route", async () => {
     ["POST", "/api/entries/nope/reveal", undefined],
     ["PATCH", "/api/entries/nope", { name: "x" }],
     ["DELETE", "/api/entries/nope", undefined],
+    ["PUT", "/api/entries/nope/lock", { lock: { type: "none" } }],
+    ["POST", "/api/entries/nope/lock/off", undefined],
+    ["POST", "/api/entries/nope/lock/on", undefined],
   ] as const) {
     const res = await app.inject({ method, url, payload });
     assert.equal(res.statusCode, 404, `${method} ${url}`);
@@ -143,4 +166,104 @@ test("unknown API routes get a JSON 404", async () => {
   const res = await app.inject({ method: "GET", url: "/api/nothing-here" });
   assert.equal(res.statusCode, 404);
   assert.deepEqual(res.json(), { error: "Not found" });
+});
+
+test("a locked entry refuses reveal, edit and delete with a 423 that says when it unlocks", async () => {
+  const lock: Lock = { type: "schedule", windows: [{ days: [2], start: "20:00", end: "22:00" }] };
+  const entry = await createEntry("Bank", "hunter2", lock);
+  assert.deepEqual(entry.lock, lock);
+  assert.equal(entry.status.unlocked, false);
+
+  const expected: ErrorResponse = {
+    error: "This entry is locked. The next window opens Tue, Dec 1, 2026, 20:00 EST.",
+    unlocksAt: "2026-12-02T01:00:00.000Z",
+  };
+  const reveal = await app.inject({ method: "POST", url: `/api/entries/${entry.id}/reveal` });
+  assert.equal(reveal.statusCode, 423);
+  assert.deepEqual(reveal.json(), expected);
+  assert.equal(reveal.body.includes("hunter2"), false);
+
+  for (const [method, url, payload] of [
+    ["PATCH", `/api/entries/${entry.id}`, { text: "changed" }],
+    ["DELETE", `/api/entries/${entry.id}`, undefined],
+    ["POST", `/api/entries/${entry.id}/lock/off`, undefined],
+    ["PUT", `/api/entries/${entry.id}/lock`, { lock: { type: "none" } }],
+  ] as const) {
+    const res = await app.inject({ method, url, payload });
+    assert.equal(res.statusCode, 423, `${method} ${url}`);
+    assert.equal(res.json<ErrorResponse>().unlocksAt, expected.unlocksAt, `${method} ${url}`);
+  }
+
+  const renamed = await app.inject({
+    method: "PATCH",
+    url: `/api/entries/${entry.id}`,
+    payload: { name: "Savings" },
+  });
+  assert.equal(renamed.statusCode, 200);
+
+  // Inside the window the lock can be turned off, and it stays off.
+  clock = Date.parse("2026-12-01T21:00-05:00");
+  const off = await app.inject({ method: "POST", url: `/api/entries/${entry.id}/lock/off` });
+  assert.equal(off.statusCode, 200, off.body);
+  assert.equal(off.json<EntrySummary>().status.on, false);
+  clock = Date.parse("2026-12-02T12:00-05:00");
+  const revealed = await app.inject({ method: "POST", url: `/api/entries/${entry.id}/reveal` });
+  assert.equal(revealed.json<RevealedEntry>().text, "hunter2");
+
+  const on = await app.inject({ method: "POST", url: `/api/entries/${entry.id}/lock/on` });
+  assert.equal(on.json<EntrySummary>().status.unlocked, false);
+});
+
+test("a lock can be tightened while locked, and loosened only while unlocked", async () => {
+  const until = (iso: string): Lock => ({ type: "until", until: iso });
+  const entry = await createEntry("Bank", "hunter2", until("2026-12-10T14:00:00.000Z"));
+  const setLock = (lock: Lock) =>
+    app.inject({ method: "PUT", url: `/api/entries/${entry.id}/lock`, payload: { lock } });
+
+  const earlier = await setLock(until("2026-12-05T14:00:00.000Z"));
+  assert.equal(earlier.statusCode, 423);
+  assert.match(earlier.json<ErrorResponse>().error, /the date can only be moved later/);
+
+  const later = await setLock(until("2026-12-20T14:00:00.000Z"));
+  assert.equal(later.statusCode, 200, later.body);
+  assert.deepEqual(later.json<EntrySummary>().lock, until("2026-12-20T14:00:00.000Z"));
+
+  clock = Date.parse("2026-12-20T14:00:00.000Z");
+  const removed = await setLock({ type: "none" });
+  assert.equal(removed.statusCode, 200, removed.body);
+  assert.equal(removed.json<EntrySummary>().status.unlocked, true);
+
+  // A passed date has nothing to turn back on.
+  const passed = await createEntry("Old", "x", until("2026-12-21T14:00:00.000Z"));
+  clock = Date.parse("2026-12-22T00:00:00.000Z");
+  const on = await app.inject({ method: "POST", url: `/api/entries/${passed.id}/lock/on` });
+  assert.equal(on.statusCode, 409);
+});
+
+test("rejects malformed or impossible locks with a 400 and changes nothing", async () => {
+  const cases: [unknown, RegExp][] = [
+    [{ type: "forever" }, /lock type must be/],
+    ["schedule", /must be object/],
+    [{ type: "schedule", windows: [] }, /at least one window/],
+    [{ type: "until", until: "2026-11-01T00:00:00Z" }, /must be in the future/],
+  ];
+  for (const [lock, message] of cases) {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/entries",
+      payload: { name: "Bank", text: "x", lock },
+    });
+    assert.equal(res.statusCode, 400, JSON.stringify(lock));
+    assert.match(res.json<ErrorResponse>().error, message, JSON.stringify(lock));
+  }
+  assert.equal(db.prepare("SELECT count(*) AS n FROM entries").get()?.n, 0);
+
+  const { id } = await createEntry("Bank", "x");
+  const res = await app.inject({
+    method: "PUT",
+    url: `/api/entries/${id}/lock`,
+    payload: { lock: { type: "schedule", windows: [{ days: [9], start: "09:00", end: "10:00" }] } },
+  });
+  assert.equal(res.statusCode, 400);
+  assert.match(res.json<ErrorResponse>().error, /Window 1 needs at least one day/);
 });
