@@ -1,5 +1,7 @@
 import {
+  DELAY_MAX_MINUTES,
   instantToZonedDateTime,
+  RANDOM_TEXT_MAX_WORDS,
   SCHEDULE_MAX_WINDOWS,
   WEEKDAY_NAMES,
   zonedDateTimeToInstant,
@@ -9,20 +11,29 @@ import {
   type Weekday,
 } from "@coldbox/shared";
 
+type DelayUnit = "minutes" | "hours" | "days";
+
+const UNIT_MINUTES: Record<DelayUnit, number> = { minutes: 1, hours: 60, days: 24 * 60 };
+
 /**
  * A lock being edited. The until date is kept as the text of a
  * datetime-local input, read in the server's time zone, so that it matches
- * the schedule windows and the times shown elsewhere.
+ * the schedule windows and the times shown elsewhere. Numbers are kept as
+ * the text of their inputs.
  */
 export type LockDraft =
   | { type: "none" }
   | { type: "schedule"; windows: ScheduleWindow[] }
-  | { type: "until"; local: string };
+  | { type: "until"; local: string }
+  | { type: "randomText"; words: string }
+  | { type: "delay"; amount: string; unit: DelayUnit };
 
 const TYPE_LABELS: Record<LockType, string> = {
   none: "No lock",
   schedule: "Schedule",
   until: "Until a date",
+  randomText: "Random text",
+  delay: "Delay",
 };
 
 /** Monday first, as most weeks are read. */
@@ -38,6 +49,13 @@ export function draftFromLock(lock: Lock, timeZone: string): LockDraft {
       return { type: "schedule", windows: lock.windows.map((w) => ({ ...w, days: [...w.days] })) };
     case "until":
       return { type: "until", local: instantToZonedDateTime(Date.parse(lock.until), timeZone) };
+    case "randomText":
+      return { type: "randomText", words: String(lock.words) };
+    case "delay": {
+      // The largest unit the wait is a whole number of.
+      const unit = lock.minutes % UNIT_MINUTES.days === 0 ? "days" : lock.minutes % 60 === 0 ? "hours" : "minutes";
+      return { type: "delay", amount: String(lock.minutes / UNIT_MINUTES[unit]), unit };
+    }
   }
 }
 
@@ -53,6 +71,16 @@ export function lockFromDraft(draft: LockDraft, timeZone: string): Lock {
       if (Number.isNaN(t)) throw new Error("Choose the date and time the lock lasts until.");
       return { type: "until", until: new Date(t).toISOString() };
     }
+    case "randomText": {
+      const words = Number(draft.words);
+      if (!Number.isInteger(words)) throw new Error("Enter a whole number of words.");
+      return { type: "randomText", words };
+    }
+    case "delay": {
+      const amount = Number(draft.amount);
+      if (!Number.isInteger(amount)) throw new Error("Enter the wait as a whole number.");
+      return { type: "delay", minutes: amount * UNIT_MINUTES[draft.unit] };
+    }
   }
 }
 
@@ -67,6 +95,10 @@ function emptyDraft(type: LockType, timeZone: string): LockDraft {
       const local = instantToZonedDateTime(Date.now() + 24 * 60 * 60_000, timeZone);
       return { type: "until", local: `${local.slice(0, 13)}:00` };
     }
+    case "randomText":
+      return { type: "randomText", words: "10" };
+    case "delay":
+      return { type: "delay", amount: "1", unit: "hours" };
   }
 }
 
@@ -182,6 +214,66 @@ export function LockEditor({ draft, onChange, timeZone }: Props) {
             onChange={(e) => onChange({ type: "until", local: e.target.value })}
           />
         </label>
+      )}
+
+      {draft.type === "randomText" && (
+        <>
+          <p className="muted">
+            Turning the lock off means typing this many random words exactly, without pasting.
+            Every attempt shows new words.
+          </p>
+          <label>
+            <span>Number of words</span>
+            <input
+              type="number"
+              className="number"
+              required
+              min={1}
+              max={RANDOM_TEXT_MAX_WORDS}
+              step={1}
+              value={draft.words}
+              onChange={(e) => onChange({ type: "randomText", words: e.target.value })}
+            />
+          </label>
+        </>
+      )}
+
+      {draft.type === "delay" && (
+        <>
+          <p className="muted">
+            Asking to turn the lock off starts a wait of this length, and the lock turns off when it
+            ends. Changing the computer's clock does not shorten the wait; restarting Coldbox
+            cancels it.
+          </p>
+          <div className="times">
+            <label>
+              <span>Wait</span>
+              <input
+                type="number"
+                className="number"
+                required
+                min={1}
+                max={Math.floor(DELAY_MAX_MINUTES / UNIT_MINUTES[draft.unit])}
+                step={1}
+                value={draft.amount}
+                onChange={(e) => onChange({ ...draft, amount: e.target.value })}
+              />
+            </label>
+            <label>
+              <span>Unit</span>
+              <select
+                value={draft.unit}
+                onChange={(e) => onChange({ ...draft, unit: e.target.value as DelayUnit })}
+              >
+                {(Object.keys(UNIT_MINUTES) as DelayUnit[]).map((unit) => (
+                  <option key={unit} value={unit}>
+                    {unit}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        </>
       )}
     </div>
   );

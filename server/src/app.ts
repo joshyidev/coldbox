@@ -1,8 +1,10 @@
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from "fastify";
 import fastifyStatic from "@fastify/static";
 import {
+  CHALLENGE_ANSWER_MAX_LENGTH,
   ENTRY_NAME_MAX_LENGTH,
   ENTRY_TEXT_MAX_LENGTH,
+  type ChallengeResponse,
   type CreateEntryRequest,
   type EntrySummary,
   type ErrorResponse,
@@ -10,6 +12,7 @@ import {
   type ListEntriesResponse,
   type RevealedEntry,
   type SetLockRequest,
+  type TurnLockOffRequest,
   type UpdateEntryRequest,
 } from "@coldbox/shared";
 import { DecryptionError } from "./crypto.ts";
@@ -169,20 +172,47 @@ export async function buildApp({ entries, webRoot, logger = false }: AppOptions)
     },
   );
 
-  for (const [path, change] of [
-    ["off", (id: string) => entries.turnLockOff(id)],
-    ["on", (id: string) => entries.turnLockOn(id)],
-  ] as const) {
-    app.post<{ Params: { id: string } }>(
-      `/api/entries/:id/lock/${path}`,
-      { schema: { params: idParamsSchema } },
-      async (request, reply): Promise<EntrySummary | ErrorResponse> => {
-        const entry = change(request.params.id);
-        if (!entry) return reply.code(404).send(noSuchEntry);
-        return entry;
+  // The body may be left out; only a random text lock needs the answer.
+  app.post<{ Params: { id: string }; Body: TurnLockOffRequest | undefined }>(
+    "/api/entries/:id/lock/off",
+    {
+      schema: {
+        params: idParamsSchema,
+        body: {
+          type: ["object", "null"],
+          additionalProperties: false,
+          properties: { answer: { type: "string", maxLength: CHALLENGE_ANSWER_MAX_LENGTH } },
+        },
       },
-    );
-  }
+    },
+    async (request, reply): Promise<EntrySummary | ErrorResponse> => {
+      const entry = entries.turnLockOff(request.params.id, request.body?.answer);
+      if (!entry) return reply.code(404).send(noSuchEntry);
+      return entry;
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    "/api/entries/:id/lock/on",
+    { schema: { params: idParamsSchema } },
+    async (request, reply): Promise<EntrySummary | ErrorResponse> => {
+      const entry = entries.turnLockOn(request.params.id);
+      if (!entry) return reply.code(404).send(noSuchEntry);
+      return entry;
+    },
+  );
+
+  // New words for a random text lock, replacing any shown before. A POST,
+  // because each request changes which words are accepted.
+  app.post<{ Params: { id: string } }>(
+    "/api/entries/:id/lock/challenge",
+    { schema: { params: idParamsSchema } },
+    async (request, reply): Promise<ChallengeResponse | ErrorResponse> => {
+      const words = entries.startChallenge(request.params.id);
+      if (!words) return reply.code(404).send(noSuchEntry);
+      return { words };
+    },
+  );
 
   if (webRoot !== undefined) {
     await app.register(fastifyStatic, { root: webRoot });

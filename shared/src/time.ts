@@ -84,3 +84,16 @@ export function zonedDateTimeToInstant(value: string, timeZone: string): number 
 export function instantToZonedDateTime(t: number, timeZone: string): string {
   return new Date(t + timeZoneOffset(t, timeZone)).toISOString().slice(0, 16);
 }
+
+/** A length of time in words, such as "1 day 2 hours" or "45 minutes". */
+export function formatMinutes(total: number): string {
+  const units: [number, string][] = [
+    [Math.floor(total / (24 * 60)), "day"],
+    [Math.floor((total % (24 * 60)) / 60), "hour"],
+    [total % 60, "minute"],
+  ];
+  const parts = units
+    .filter(([n]) => n > 0)
+    .map(([n, unit]) => `${n} ${unit}${n === 1 ? "" : "s"}`);
+  return parts.length > 0 ? parts.join(" ") : "0 minutes";
+}

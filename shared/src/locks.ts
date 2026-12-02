@@ -46,11 +46,36 @@ export interface UntilLock {
   until: string;
 }
 
-export type Lock = NoLock | ScheduleLock | UntilLock;
+/**
+ * Turned off by typing a string of random words that the server shows. Each
+ * attempt gets new words.
+ */
+export interface RandomTextLock {
+  type: "randomText";
+  /** How many words each challenge has. */
+  words: number;
+}
+
+/**
+ * Turned off when a set wait has passed since the owner asked to turn it off.
+ * The wait runs on the server's monotonic clock, so changing the system clock
+ * does not shorten it, and a restart cancels it.
+ */
+export interface DelayLock {
+  type: "delay";
+  /** Length of the wait, in minutes. */
+  minutes: number;
+}
+
+export type Lock = NoLock | ScheduleLock | UntilLock | RandomTextLock | DelayLock;
 export type LockType = Lock["type"];
 
 /** Most windows one schedule can have. */
 export const SCHEDULE_MAX_WINDOWS = 50;
+/** Most words a random text lock can ask for. */
+export const RANDOM_TEXT_MAX_WORDS = 100;
+/** Longest wait a delay lock can have, in minutes: 30 days. */
+export const DELAY_MAX_MINUTES = 30 * 24 * 60;
 
 /** A lock's state at one moment, as the server worked it out. */
 export interface LockStatus {
@@ -62,14 +87,20 @@ export interface LockStatus {
    * inside a window of a schedule lock that is on.
    */
   unlocked: boolean;
-  /** Whether the lock can be turned off now. */
+  /**
+   * Whether the owner can start turning the lock off now. A schedule lock
+   * then turns off at once (inside a window), a random text lock once a
+   * challenge's words are typed, and a delay lock once its wait has passed.
+   * An until-date lock is never turned off by hand.
+   */
   canTurnOff: boolean;
   /** Whether the lock can be turned back on without new settings. */
   canTurnOn: boolean;
   /**
    * ISO 8601 time at which `unlocked` next changes by itself: a window opens
-   * or closes, or the date passes. Absent when it does not change without
-   * the owner.
+   * or closes, the date passes, or a delay lock's running wait ends. Absent
+   * when it does not change without the owner, so for a delay lock that is
+   * on, it is present exactly while the wait runs.
    */
   changesAt?: string;
 }

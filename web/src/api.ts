@@ -1,4 +1,5 @@
 import type {
+  ChallengeResponse,
   CreateEntryRequest,
   EntrySummary,
   ErrorResponse,
@@ -6,6 +7,7 @@ import type {
   Lock,
   RevealedEntry,
   SetLockRequest,
+  TurnLockOffRequest,
   UpdateEntryRequest,
 } from "@coldbox/shared";
 
@@ -41,8 +43,16 @@ export const api = {
   deleteEntry: (id: string) => call<void>("DELETE", entryUrl(id)),
   setLock: (id: string, lock: Lock) =>
     call<EntrySummary>("PUT", `${entryUrl(id)}/lock`, { lock } satisfies SetLockRequest),
-  turnLockOff: (id: string) => call<EntrySummary>("POST", `${entryUrl(id)}/lock/off`),
+  /** `answer` is for a random text lock: the current challenge's words, as typed. */
+  turnLockOff: (id: string, answer?: string) =>
+    call<EntrySummary>(
+      "POST",
+      `${entryUrl(id)}/lock/off`,
+      answer === undefined ? undefined : ({ answer } satisfies TurnLockOffRequest),
+    ),
   turnLockOn: (id: string) => call<EntrySummary>("POST", `${entryUrl(id)}/lock/on`),
+  /** New words to type for a random text lock; any shown before stop working. */
+  startChallenge: (id: string) => call<ChallengeResponse>("POST", `${entryUrl(id)}/lock/challenge`),
 };
 
 /** For example "Tue, Dec 1, 10:00 PM EST", in the server's time zone. */

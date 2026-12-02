@@ -20,7 +20,21 @@ const timeZone = resolveTimeZone(process.env.TZ);
 const storage = await openStorage(dataDir, { timeZone });
 
 const app = await buildApp({ entries: storage.entries, webRoot, logger: true });
-app.addHook("onClose", async () => storage.db.close());
+
+// A delay lock's wait ends on the monotonic clock. Saving it as off soon
+// after means a restart once the wait is over does not undo it.
+const waits = setInterval(() => {
+  try {
+    storage.entries.settleWaits();
+  } catch (err) {
+    app.log.error({ err }, "could not turn off a delay lock whose wait ended");
+  }
+}, 1000);
+waits.unref();
+app.addHook("onClose", async () => {
+  clearInterval(waits);
+  storage.db.close();
+});
 
 app.log.info(
   { keyFile: storage.key.path, entries: storage.entries.count(), timeZone },

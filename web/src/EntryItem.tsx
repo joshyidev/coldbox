@@ -2,10 +2,22 @@ import { useEffect, useState, type FormEvent } from "react";
 import {
   ENTRY_NAME_MAX_LENGTH,
   ENTRY_TEXT_MAX_LENGTH,
+  formatMinutes,
   type EntrySummary,
+  type LockType,
 } from "@coldbox/shared";
 import { api, formatTime, messageOf } from "./api";
+import { ChallengeForm } from "./ChallengeForm";
 import { draftFromLock, LockEditor, lockFromDraft, type LockDraft } from "./LockEditor";
+
+/** What a locked entry's lock can be changed to, by lock type. */
+const TIGHTENING: Record<LockType, string> = {
+  none: "",
+  schedule: "windows removed or shortened",
+  until: "the date moved later",
+  randomText: "more words",
+  delay: "a longer wait",
+};
 
 type TextView =
   | { kind: "hidden" }
@@ -24,18 +36,26 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
   const [view, setView] = useState<TextView>({ kind: "hidden" });
   const [renameDraft, setRenameDraft] = useState<string | null>(null);
   const [lockDraft, setLockDraft] = useState<LockDraft | null>(null);
+  /** A random text lock's challenge, while it is on screen. */
+  const [challenge, setChallenge] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const { unlocked } = entry.status;
+  const { unlocked, on } = entry.status;
   const lockedTitle = unlocked ? undefined : "The entry is locked.";
+  const waiting = entry.lock.type === "delay" && on && entry.status.changesAt !== undefined;
 
   // When the entry locks (a window closes, or the lock is turned on), the
   // text leaves the screen.
   useEffect(() => {
     if (!unlocked) setView({ kind: "hidden" });
   }, [unlocked]);
+
+  // A lock turned off elsewhere (another tab) has no words left to type.
+  useEffect(() => {
+    if (!on) setChallenge(null);
+  }, [on]);
 
   useEffect(() => {
     if (!notice) return;
@@ -120,6 +140,29 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
   const switchLock = (change: (id: string) => Promise<EntrySummary>) =>
     run(async () => {
       await change(entry.id);
+      await onChanged();
+    });
+
+  // A schedule lock turns off at once and a delay lock starts its wait; a
+  // random text lock first shows the words to type.
+  const turnOff = () =>
+    entry.lock.type === "randomText"
+      ? run(async () => setChallenge((await api.startChallenge(entry.id)).words))
+      : switchLock((id) => api.turnLockOff(id));
+
+  const submitAnswer = (answer: string) =>
+    run(async () => {
+      try {
+        await api.turnLockOff(entry.id, answer);
+      } catch (err) {
+        // The attempt used up the words, so show new ones for the next.
+        setChallenge(null);
+        const next = await api.startChallenge(entry.id).catch(() => null);
+        if (next) setChallenge(next.words);
+        throw err;
+      }
+      setChallenge(null);
+      setNotice("Lock turned off");
       await onChanged();
     });
 
@@ -221,12 +264,20 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
         </div>
       )}
 
-      {lockDraft === null ? (
+      {challenge !== null ? (
+        <ChallengeForm
+          key={challenge.join(" ")}
+          words={challenge}
+          busy={busy}
+          onSubmit={(answer) => void submitAnswer(answer)}
+          onCancel={() => setChallenge(null)}
+        />
+      ) : lockDraft === null ? (
         <div className="actions lock-actions">
-          {entry.status.on && (
+          {on && !waiting && (
             <button
               type="button"
-              onClick={() => switchLock(api.turnLockOff)}
+              onClick={() => void turnOff()}
               disabled={busy || !entry.status.canTurnOff}
               title={
                 entry.status.canTurnOff
@@ -237,6 +288,11 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
               }
             >
               Turn lock off
+            </button>
+          )}
+          {waiting && (
+            <button type="button" onClick={() => switchLock(api.turnLockOn)} disabled={busy}>
+              Cancel the wait
             </button>
           )}
           {entry.status.canTurnOn && (
@@ -257,8 +313,8 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
           <LockEditor draft={lockDraft} onChange={setLockDraft} timeZone={timeZone} />
           {!unlocked && (
             <p className="muted">
-              While the entry is locked, the lock can only be tightened: windows removed or
-              shortened, or the date moved later.
+              While the entry is locked, the lock can only be tightened: {TIGHTENING[entry.lock.type]}.
+              {waiting && " Saving cancels the running wait."}
             </p>
           )}
           <div className="actions">
@@ -295,6 +351,14 @@ function describeLock({ lock, status }: EntrySummary, timeZone: string): string 
       return status.on
         ? `Locked until ${when}`
         : `Unlocked: the lock ended ${formatTime(lock.until, timeZone)}`;
+    case "randomText":
+      if (!status.on) return "Random text lock is off. Turn it back on to lock the entry.";
+      return `Locked: typing ${lock.words} random ${lock.words === 1 ? "word" : "words"} turns the lock off`;
+    case "delay":
+      if (!status.on) return "Delay lock is off. Turn it back on to lock the entry.";
+      return when
+        ? `Locked: the wait ends ${when}, then the lock turns off`
+        : `Locked: turning the lock off takes a wait of ${formatMinutes(lock.minutes)}`;
   }
 }
 

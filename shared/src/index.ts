@@ -61,13 +61,38 @@ export interface SetLockRequest {
   lock: Lock;
 }
 
+/**
+ * Body of a request to turn a lock off; it may be left out. A schedule lock
+ * turns off at once inside a window. A delay lock starts its wait, and turns
+ * off when the wait ends. A random text lock needs `answer`.
+ */
+export interface TurnLockOffRequest {
+  /**
+   * For a random text lock: the words of the current challenge, typed out
+   * and separated by spaces. Right or wrong, the attempt uses up the
+   * challenge.
+   */
+  answer?: string;
+}
+
+/** Longest answer to a challenge, in characters. */
+export const CHALLENGE_ANSWER_MAX_LENGTH = 10_000;
+
+/**
+ * A random text lock's challenge: the words to type to turn the lock off.
+ * Asking again replaces them with new words.
+ */
+export interface ChallengeResponse {
+  words: string[];
+}
+
 /** Body of every API error response. */
 export interface ErrorResponse {
   error: string;
   /**
    * Sent when a request is refused because the entry is locked: the ISO 8601
-   * time it next unlocks by itself (the next window opens, or the date
-   * passes).
+   * time it next unlocks by itself (the next window opens, the date passes,
+   * or the wait ends).
    */
   unlocksAt?: string;
 }

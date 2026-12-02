@@ -7,11 +7,14 @@ import {
   evaluateLock,
   NO_LOCK,
   parseLock,
+  settleLock,
   type Decision,
   type EntryAction,
   type LockClock,
   type LockState,
+  type PendingTurnOff,
 } from "./locks.ts";
+import { randomWords } from "./words.ts";
 
 const SUMMARY_COLUMNS = "id, name, created_at, updated_at, lock, lock_on";
 
@@ -73,8 +76,13 @@ export class DamagedEntryError extends Error {
 }
 
 export interface EntryStoreOptions {
-  /** The clock, in epoch milliseconds. Defaults to `Date.now`. */
+  /** The wall clock, in epoch milliseconds. Defaults to `Date.now`. */
   now?: () => number;
+  /**
+   * A monotonic clock in milliseconds, which changing the system clock does
+   * not move. Delay waits run on it. Defaults to `performance.now`.
+   */
+  monotonic?: () => number;
   /** IANA time zone that schedule windows follow. Defaults to UTC. */
   timeZone?: string;
 }
@@ -87,17 +95,28 @@ export interface EntryStoreOptions {
  * Every method that touches an entry asks the lock engine first, and changes
  * nothing if it refuses. Each method runs synchronously from read to write,
  * so no other request can change the entry in between.
+ *
+ * A random text lock's challenge and a delay lock's running wait are kept in
+ * memory only, so a restart drops them.
  */
 export class EntryStore {
   readonly #db: DatabaseSync;
   readonly #key: Uint8Array;
   readonly #now: () => number;
+  readonly #monotonic: () => number;
   readonly timeZone: string;
+  /** Steps toward turning a lock off, by entry id. */
+  readonly #pending = new Map<string, PendingTurnOff>();
 
-  constructor(db: DatabaseSync, key: Uint8Array, { now = Date.now, timeZone = "UTC" }: EntryStoreOptions = {}) {
+  constructor(
+    db: DatabaseSync,
+    key: Uint8Array,
+    { now = Date.now, monotonic = () => performance.now(), timeZone = "UTC" }: EntryStoreOptions = {},
+  ) {
     this.#db = db;
     this.#key = key;
     this.#now = now;
+    this.#monotonic = monotonic;
     this.timeZone = timeZone;
   }
 
@@ -111,7 +130,7 @@ export class EntryStore {
     const rows = this.#db
       .prepare(`SELECT ${SUMMARY_COLUMNS} FROM entries ORDER BY name COLLATE NOCASE, created_at`)
       .all() as unknown as SummaryRow[];
-    return rows.map((row) => toSummary(row, clock));
+    return rows.map((row) => toSummary(row, this.#stateOf(row), clock));
   }
 
   /** Adds an entry, which is allowed at any time. Its lock, if given, starts on. */
@@ -138,7 +157,7 @@ export class EntryStore {
         lockJson,
         state.on ? 1 : 0,
       ) as unknown as SummaryRow;
-    return toSummary(row, clock);
+    return toSummary(row, state, clock);
   }
 
   /**
@@ -149,8 +168,9 @@ export class EntryStore {
     const row = this.#get(id);
     if (!row) return undefined;
     const clock = this.#clock();
-    allowed(decide(stateOf(row), { type: "reveal" }, clock));
-    return { ...toSummary(row, clock), text: this.#decrypt(row) };
+    const state = this.#stateOf(row);
+    allowed(decide(state, { type: "reveal" }, clock));
+    return { ...toSummary(row, state, clock), text: this.#decrypt(row) };
   }
 
   /**
@@ -163,7 +183,7 @@ export class EntryStore {
     const row = this.#get(id);
     if (!row) return undefined;
     const clock = this.#clock();
-    const state = stateOf(row);
+    const state = this.#stateOf(row);
     allowed(decide(state, { type: "rename" }, clock));
     if (changes.text !== undefined) allowed(decide(state, { type: "editText" }, clock));
 
@@ -174,7 +194,7 @@ export class EntryStore {
       values.push(changes.name.trim());
     }
     if (changes.text !== undefined) {
-      const sealed = encryptText(this.#key, changes.text, entryAad(id, row.lock, state.on));
+      const sealed = encryptText(this.#key, changes.text, entryAad(id, row.lock, row.lock_on === 1));
       assignments.push("nonce = ?", "ciphertext = ?", "tag = ?");
       values.push(sealed.nonce, sealed.ciphertext, sealed.tag);
     }
@@ -184,7 +204,7 @@ export class EntryStore {
          RETURNING ${SUMMARY_COLUMNS}`,
       )
       .get(...values, id) as SummaryRow | undefined;
-    return updated && toSummary(updated, clock);
+    return updated && toSummary(updated, state, clock);
   }
 
   /**
@@ -194,8 +214,9 @@ export class EntryStore {
   delete(id: string): boolean {
     const row = this.#get(id);
     if (!row) return false;
-    allowed(decide(stateOf(row), { type: "delete" }, this.#clock()));
+    allowed(decide(this.#stateOf(row), { type: "delete" }, this.#clock()));
     const result = this.#db.prepare("DELETE FROM entries WHERE id = ?").run(id);
+    this.#pending.delete(id);
     return result.changes > 0;
   }
 
@@ -208,40 +229,92 @@ export class EntryStore {
     return this.#changeLock(id, { type: "setLock", lock });
   }
 
-  /** Turns the lock off, only when its condition is met. */
-  turnLockOff(id: string): EntrySummary | undefined {
-    return this.#changeLock(id, { type: "turnOff" });
+  /**
+   * Turns the lock off when its condition is met. A delay lock starts its
+   * wait instead, and turns off when the wait ends. A random text lock needs
+   * `answer`, the words of its current challenge; right or wrong, the
+   * attempt uses up the challenge.
+   */
+  turnLockOff(id: string, answer?: string): EntrySummary | undefined {
+    const row = this.#get(id);
+    if (!row) return undefined;
+    const clock = this.#clock();
+    const state = this.#stateOf(row);
+    if (state.pending?.type === "challenge") this.#pending.delete(id);
+    return this.#apply(row, allowed(decide(state, { type: "turnOff", answer }, clock)), clock);
   }
 
-  /** Turns the lock back on, which is allowed at any time. */
+  /**
+   * Turns the lock back on, which is allowed at any time. For a lock that is
+   * already on, this cancels a running wait.
+   */
   turnLockOn(id: string): EntrySummary | undefined {
     return this.#changeLock(id, { type: "turnOn" });
   }
 
   /**
-   * Applies a lock change. The lock is part of the associated data, so the
-   * text is decrypted under the old lock and sealed again under the new one.
-   * An entry whose lock was edited in the database file therefore fails here
-   * instead of taking the change.
+   * New words for a random text lock's owner to type, replacing any shown
+   * before. Returns undefined if there is no such entry.
    */
+  startChallenge(id: string): string[] | undefined {
+    const row = this.#get(id);
+    if (!row) return undefined;
+    const clock = this.#clock();
+    const state = this.#stateOf(row);
+    const words = state.lock.type === "randomText" ? randomWords(state.lock.words) : [];
+    this.#apply(row, allowed(decide(state, { type: "startChallenge", words }, clock)), clock);
+    return words;
+  }
+
+  /**
+   * Saves every delay lock whose wait has ended as off, so that a restart
+   * after the wait does not lose it. Until then the lock engine already
+   * treats the lock as off; the server calls this every second.
+   */
+  settleWaits(): void {
+    const clock = this.#clock();
+    for (const [id, pending] of this.#pending) {
+      if (pending.type !== "wait" || clock.monotonic < pending.endsAt) continue;
+      const row = this.#get(id);
+      const state = row && this.#stateOf(row);
+      // Settled once: if the entry cannot be saved, the error goes to the
+      // caller and the wait is dropped rather than retried every second.
+      this.#pending.delete(id);
+      if (row && state) this.#apply(row, settleLock(state, clock), clock);
+    }
+  }
+
   #changeLock(id: string, action: EntryAction): EntrySummary | undefined {
     const row = this.#get(id);
     if (!row) return undefined;
     const clock = this.#clock();
-    const next = allowed(decide(stateOf(row), action, clock));
-    const lockJson = JSON.stringify(next.lock);
-    if (lockJson === row.lock && next.on === (row.lock_on === 1)) return toSummary(row, clock);
+    return this.#apply(row, allowed(decide(this.#stateOf(row), action, clock)), clock);
+  }
 
-    const sealed = encryptText(this.#key, this.#decrypt(row), entryAad(id, lockJson, next.on));
-    const updated = this.#db
-      .prepare(
-        `UPDATE entries SET lock = ?, lock_on = ?, nonce = ?, ciphertext = ?, tag = ?
-         WHERE id = ? RETURNING ${SUMMARY_COLUMNS}`,
-      )
-      .get(lockJson, next.on ? 1 : 0, sealed.nonce, sealed.ciphertext, sealed.tag, id) as
-      | SummaryRow
-      | undefined;
-    return updated && toSummary(updated, clock);
+  /**
+   * Saves `next` as the entry's lock state. The lock is part of the
+   * associated data, so a change to it or to its on/off state decrypts the
+   * text under the old lock and seals it again under the new one. An entry
+   * whose lock was edited in the database file therefore fails here instead
+   * of taking the change. The pending step is kept only once the row is
+   * saved.
+   */
+  #apply(row: FullRow, next: LockState, clock: LockClock): EntrySummary {
+    const lockJson = JSON.stringify(next.lock);
+    let saved: SummaryRow = row;
+    if (lockJson !== row.lock || next.on !== (row.lock_on === 1)) {
+      const sealed = encryptText(this.#key, this.#decrypt(row), entryAad(row.id, lockJson, next.on));
+      saved = this.#db
+        .prepare(
+          `UPDATE entries SET lock = ?, lock_on = ?, nonce = ?, ciphertext = ?, tag = ?
+           WHERE id = ? RETURNING ${SUMMARY_COLUMNS}`,
+        )
+        .get(lockJson, next.on ? 1 : 0, sealed.nonce, sealed.ciphertext, sealed.tag, row.id) as
+        unknown as SummaryRow;
+    }
+    if (next.pending) this.#pending.set(row.id, next.pending);
+    else this.#pending.delete(row.id);
+    return toSummary(saved, next, clock);
   }
 
   #get(id: string): FullRow | undefined {
@@ -255,8 +328,15 @@ export class EntryStore {
     return decryptText(this.#key, sealed, entryAad(row.id, row.lock, row.lock_on === 1));
   }
 
+  /** The row's stored lock state, with any pending step kept in memory. */
+  #stateOf(row: SummaryRow): LockState {
+    const state = stateOf(row);
+    const pending = this.#pending.get(row.id);
+    return pending ? { ...state, pending } : state;
+  }
+
   #clock(): LockClock {
-    return { now: this.#now(), timeZone: this.timeZone };
+    return { now: this.#now(), monotonic: this.#monotonic(), timeZone: this.timeZone };
   }
 }
 
@@ -278,8 +358,7 @@ function stateOf(row: SummaryRow): LockState {
   }
 }
 
-function toSummary(row: SummaryRow, clock: LockClock): EntrySummary {
-  const state = stateOf(row);
+function toSummary(row: SummaryRow, state: LockState, clock: LockClock): EntrySummary {
   const { changesAt, ...status } = evaluateLock(state, clock);
   return {
     id: row.id,

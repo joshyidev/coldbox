@@ -4,6 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 import type {
+  ChallengeResponse,
   EntrySummary,
   ErrorResponse,
   ListEntriesResponse,
@@ -20,12 +21,17 @@ let db: DatabaseSync;
 let app: FastifyInstance;
 /** The fake clock; starts on Tuesday 2026-12-01 at noon in New York. */
 let clock: number;
+/** The fake monotonic clock, in milliseconds. */
+let monotonic: number;
+const MINUTE = 60_000;
 
 beforeEach(async () => {
   clock = Date.parse("2026-12-01T12:00-05:00");
+  monotonic = 0;
   db = openDatabase(dataDir.path);
   const entries = new EntryStore(db, randomBytes(32), {
     now: () => clock,
+    monotonic: () => monotonic,
     timeZone: "America/New_York",
   });
   app = await buildApp({ entries });
@@ -99,6 +105,7 @@ test("unknown entries get a 404 on every route", async () => {
     ["PUT", "/api/entries/nope/lock", { lock: { type: "none" } }],
     ["POST", "/api/entries/nope/lock/off", undefined],
     ["POST", "/api/entries/nope/lock/on", undefined],
+    ["POST", "/api/entries/nope/lock/challenge", undefined],
   ] as const) {
     const res = await app.inject({ method, url, payload });
     assert.equal(res.statusCode, 404, `${method} ${url}`);
@@ -266,4 +273,83 @@ test("rejects malformed or impossible locks with a 400 and changes nothing", asy
   });
   assert.equal(res.statusCode, 400);
   assert.match(res.json<ErrorResponse>().error, /Window 1 needs at least one day/);
+});
+
+test("a random text lock turns off with the words of its current challenge", async () => {
+  const entry = await createEntry("Bank", "hunter2", { type: "randomText", words: 5 });
+  const url = `/api/entries/${entry.id}`;
+  const challenge = () => app.inject({ method: "POST", url: `${url}/lock/challenge` });
+  const turnOff = (payload?: object) =>
+    app.inject({ method: "POST", url: `${url}/lock/off`, ...(payload && { payload }) });
+
+  const reveal = await app.inject({ method: "POST", url: `${url}/reveal` });
+  assert.equal(reveal.statusCode, 423);
+  assert.deepEqual(reveal.json(), {
+    error: "This entry is locked. Typing 5 random words turns the lock off.",
+  } satisfies ErrorResponse);
+
+  const first = await challenge();
+  assert.equal(first.statusCode, 200, first.body);
+  const { words } = first.json<ChallengeResponse>();
+  assert.equal(words.length, 5);
+
+  // A request with no answer is a wrong answer, and uses up the words.
+  const noAnswer = await turnOff();
+  assert.equal(noAnswer.statusCode, 423);
+  assert.equal(noAnswer.json<ErrorResponse>().error, "The words did not match. Each attempt needs new words.");
+  const late = await turnOff({ answer: words.join(" ") });
+  assert.equal(late.statusCode, 423);
+  assert.match(late.json<ErrorResponse>().error, /Ask for new words first/);
+
+  const second = (await challenge()).json<ChallengeResponse>();
+  const off = await turnOff({ answer: second.words.join(" ") });
+  assert.equal(off.statusCode, 200, off.body);
+  assert.equal(off.json<EntrySummary>().status.on, false);
+  const revealed = await app.inject({ method: "POST", url: `${url}/reveal` });
+  assert.equal(revealed.json<RevealedEntry>().text, "hunter2");
+
+  // Only a random text lock that is on has words to type.
+  assert.equal((await challenge()).statusCode, 409);
+  const other = await createEntry("Other", "x");
+  const noWords = await app.inject({ method: "POST", url: `/api/entries/${other.id}/lock/challenge` });
+  assert.equal(noWords.statusCode, 409);
+
+  const tooLong = await turnOff({ answer: "a".repeat(10_001) });
+  assert.equal(tooLong.statusCode, 400);
+});
+
+test("a delay lock turns off when its wait ends, which moving the system clock does not hasten", async () => {
+  const entry = await createEntry("Bank", "hunter2", { type: "delay", minutes: 90 });
+  const reveal = () => app.inject({ method: "POST", url: `/api/entries/${entry.id}/reveal` });
+
+  const before = await reveal();
+  assert.equal(before.statusCode, 423);
+  assert.equal(
+    before.json<ErrorResponse>().error,
+    "This entry is locked. Asking to turn the lock off starts a wait of 1 hour 30 minutes.",
+  );
+
+  const started = await app.inject({ method: "POST", url: `/api/entries/${entry.id}/lock/off` });
+  assert.equal(started.statusCode, 200, started.body);
+  assert.deepEqual(started.json<EntrySummary>().status, {
+    on: true,
+    unlocked: false,
+    canTurnOff: false,
+    canTurnOn: false,
+    changesAt: "2026-12-01T18:30:00.000Z",
+  });
+
+  clock = Date.parse("2026-12-31T12:00-05:00");
+  monotonic += 89 * MINUTE;
+  const early = await reveal();
+  assert.equal(early.statusCode, 423);
+  assert.deepEqual(early.json(), {
+    error: "This entry is locked. The wait ends Thu, Dec 31, 2026, 12:01 EST.",
+    unlocksAt: "2026-12-31T17:01:00.000Z",
+  } satisfies ErrorResponse);
+
+  monotonic += MINUTE;
+  const after = await reveal();
+  assert.equal(after.statusCode, 200, after.body);
+  assert.equal(after.json<RevealedEntry>().text, "hunter2");
 });
