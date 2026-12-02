@@ -1,0 +1,15 @@
+services:
+  coldbox:
+    build: .
+    ports:
+      - "127.0.0.1:8443:8443"
+    volumes:
+      - coldbox-data:/data
+    environment:
+      - TZ=America/New_York
+    # Lets the entrypoint block all outbound traffic before starting the app.
+    cap_add:
+      - NET_ADMIN
+    restart: unless-stopped
+volumes:
+  coldbox-data:

@@ -1,0 +1,17 @@
+{
+  "name": "coldbox",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "shared",
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "build": "npm run build -w shared && npm run build -w web && npm run build -w server",
+    "start": "npm start -w server"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}
