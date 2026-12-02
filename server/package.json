@@ -6,7 +6,8 @@
   "main": "dist/index.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "start": "node dist/index.js"
+    "start": "node dist/index.js",
+    "test": "tsc -p tsconfig.test.json && node --test 'test/**/*.test.ts'"
   },
   "dependencies": {
     "@coldbox/shared": "0.0.0",

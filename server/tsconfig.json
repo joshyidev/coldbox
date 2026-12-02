@@ -5,6 +5,10 @@
     "moduleResolution": "NodeNext",
     "rootDir": "src",
     "outDir": "dist",
+    // Relative imports name the .ts file, so Node can run the sources and
+    // tests directly; the build rewrites them to .js.
+    "rewriteRelativeImportExtensions": true,
+    "erasableSyntaxOnly": true,
     "types": ["node"]
   },
   "include": ["src"]

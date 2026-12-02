@@ -1,0 +1,10 @@
+{
+  // Type-checks the tests along with the sources. The build uses
+  // tsconfig.json, so tests never reach dist/ or the Docker image.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "noEmit": true
+  },
+  "include": ["src", "test"]
+}
