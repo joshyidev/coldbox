@@ -40,14 +40,18 @@ export function ChallengeForm({ words, busy, onSubmit, onCancel }: Props) {
   const progress = progressOf(typed, words);
 
   return (
-    <form className="card challenge" onSubmit={submit}>
+    <form className="challenge" onSubmit={submit}>
       <p>
-        Type these {words.length} {words.length === 1 ? "word" : "words"} to turn the lock off.
+        Type these {words.length} {words.length === 1 ? "word" : "words"} to turn the entry off.
         Pasting is turned off, and a wrong answer brings new words.
       </p>
-      <p className="challenge-words" translate="no">
-        {words.join(" ")}
-      </p>
+      <ol className="challenge-words" role="list" translate="no">
+        {words.map((word, index) => (
+          <li key={index} className={progress.states[index]}>
+            {word}
+          </li>
+        ))}
+      </ol>
       <textarea
         ref={fieldRef}
         aria-label="The words, typed"
@@ -56,7 +60,7 @@ export function ChallengeForm({ words, busy, onSubmit, onCancel }: Props) {
         onPaste={block}
         onDrop={block}
         onKeyDown={(e) => {
-          // Enter turns the lock off; Shift+Enter is a line break.
+          // Enter turns the entry off; Shift+Enter is a line break.
           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
             e.currentTarget.form?.requestSubmit();
@@ -71,39 +75,56 @@ export function ChallengeForm({ words, busy, onSubmit, onCancel }: Props) {
         spellCheck={false}
         autoFocus
       />
-      <p className={`muted ${progress.wrong ? "challenge-wrong" : ""}`} aria-live="polite">
-        {progress.message}
-      </p>
       <div className="actions">
-        <button type="submit" disabled={busy}>
-          Turn lock off
-        </button>
-        <button type="button" onClick={onCancel}>
+        <p className={progress.wrong ? "hint challenge-wrong" : "hint"} aria-live="polite">
+          {progress.message}
+        </p>
+        <span className="spacer" />
+        <button type="button" className="btn ghost" onClick={onCancel}>
           Cancel
+        </button>
+        <button type="submit" className="btn primary" disabled={busy}>
+          Turn off
         </button>
       </div>
     </form>
   );
 }
 
+/** How a word of the challenge stands: typed, being typed, mistyped, or still to come. */
+type WordState = "is-typed" | "is-current" | "is-wrong" | undefined;
+
+interface Progress {
+  message: string;
+  wrong: boolean;
+  /** One for each word of the challenge. */
+  states: WordState[];
+}
+
 /**
  * How far the typing has got, checked word by word as the server checks the
  * answer: spaces between words do not count, but case does.
  */
-function progressOf(typed: string, words: readonly string[]): { message: string; wrong: boolean } {
+function progressOf(typed: string, words: readonly string[]): Progress {
   const parts = typed.trim() === "" ? [] : typed.trim().split(/\s+/);
   // Without a space after it, the last word may still be being typed.
   const lastIsPartial = !/\s$/.test(typed);
+  const states: WordState[] = words.map(() => undefined);
   for (const [i, part] of parts.entries()) {
     const expected = words[i];
     if (expected === undefined) {
-      return { message: `There are only ${words.length} words.`, wrong: true };
+      return { message: `There are only ${words.length} words.`, wrong: true, states };
     }
     const partial = lastIsPartial && i === parts.length - 1;
     if (partial ? !expected.startsWith(part) : part !== expected) {
-      return { message: `Word ${i + 1} does not match.`, wrong: true };
+      states[i] = "is-wrong";
+      return { message: `Word ${i + 1} does not match.`, wrong: true, states };
     }
+    states[i] = part === expected ? "is-typed" : "is-current";
   }
-  const done = parts.filter((part, i) => part === words[i]).length;
-  return { message: `${done} of ${words.length} words typed`, wrong: false };
+  // The word to type next, unless one is already under way.
+  const next = states.indexOf(undefined);
+  if (next !== -1 && !states.includes("is-current")) states[next] = "is-current";
+  const done = states.filter((state) => state === "is-typed").length;
+  return { message: `${done} of ${words.length} words typed`, wrong: false, states };
 }

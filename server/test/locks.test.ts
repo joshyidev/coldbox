@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Lock, ScheduleWindow, Weekday } from "@coldbox/shared";
+import type { Lock, Schedule, TimeRange, Weekday } from "@coldbox/shared";
 import {
+  covers,
   decide,
   evaluateLock,
   InvalidLockError,
+  isTighter,
   NO_LOCK,
   parseLock,
+  parseSchedule,
   settleLock,
   type Decision,
   type EntryAction,
@@ -16,6 +19,7 @@ import {
 
 const NY = "America/New_York";
 const TUE: Weekday = 2;
+const EVERY_DAY: Weekday[] = [0, 1, 2, 3, 4, 5, 6];
 const MINUTE = 60_000;
 
 /**
@@ -34,9 +38,28 @@ const at = (iso: string, elapsed = 0): LockClock => ({
   timeZone: NY,
 });
 
-const schedule = (...windows: [string, string][]): Lock => ({
-  type: "schedule",
-  windows: windows.map(([start, end]): ScheduleWindow => ({ days: [TUE], start, end })),
+const ALWAYS: Schedule = { type: "always" };
+const NONE: Lock = { type: "none" };
+/** Blocked on Tuesdays between each pair of times. */
+const blocks = (...times: [string, string][]): Schedule => ({
+  type: "weekly",
+  blocks: times.map(([start, end]): TimeRange => ({ days: [TUE], start, end })),
+});
+/** Locked except on Tuesdays from `start` to `end`. */
+const unlockIn = (start: string, end: string): Lock => ({
+  type: "timeRange",
+  mode: "unlock",
+  days: [TUE],
+  start,
+  end,
+});
+/** Locked on Tuesdays from `start` to `end`. */
+const lockIn = (start: string, end: string): Lock => ({
+  type: "timeRange",
+  mode: "lock",
+  days: [TUE],
+  start,
+  end,
 });
 const until = (iso: string): Lock => ({ type: "until", until: new Date(iso).toISOString() });
 const randomText = (words: number): Lock => ({ type: "randomText", words });
@@ -45,55 +68,112 @@ const delay = (minutes: number): Lock => ({ type: "delay", minutes });
 /** The words a random text lock was last shown, in the states below. */
 const CHALLENGE = ["acid", "acorn", "acre", "acts", "afar", "affix", "aged", "agent"];
 
-/** One entry in each state the access table distinguishes, at NOON. */
+/**
+ * One entry in each state the access table distinguishes, at NOON. Those
+ * from `untilLocked` on are blocked at all times while they are on.
+ */
 const STATES = {
   none: NO_LOCK,
-  scheduleLocked: { lock: schedule(["20:00", "22:00"]), on: true },
-  scheduleInWindow: { lock: schedule(["11:00", "13:00"]), on: true },
-  scheduleOff: { lock: schedule(["20:00", "22:00"]), on: false },
-  untilLocked: { lock: until("2026-12-10T09:00-05:00"), on: true },
-  untilPassed: { lock: until("2026-11-30T09:00-05:00"), on: true },
-  randomOn: { lock: randomText(8), on: true },
+  noneOn: { schedule: ALWAYS, lock: NONE, on: true },
+  weeklyBlocked: { schedule: blocks(["09:00", "17:00"]), lock: NONE, on: true },
+  weeklyOpen: { schedule: blocks(["20:00", "22:00"]), lock: NONE, on: true },
+  rangeLocked: { schedule: ALWAYS, lock: unlockIn("20:00", "22:00"), on: true },
+  rangeUnlocked: { schedule: ALWAYS, lock: unlockIn("11:00", "13:00"), on: true },
+  rangeLockMode: { schedule: ALWAYS, lock: lockIn("09:00", "17:00"), on: true },
+  rangeOff: { schedule: ALWAYS, lock: unlockIn("20:00", "22:00"), on: false },
+  // Between its blocks, but locked: the text is out and the settings are not.
+  weeklyOpenLocked: { schedule: blocks(["20:00", "22:00"]), lock: randomText(8), on: true },
+  weeklyBlockedLocked: {
+    schedule: blocks(["09:00", "17:00"]),
+    lock: until("2026-12-10T09:00-05:00"),
+    on: true,
+  },
+  untilLocked: { schedule: ALWAYS, lock: until("2026-12-10T09:00-05:00"), on: true },
+  untilPassed: { schedule: ALWAYS, lock: until("2026-11-30T09:00-05:00"), on: true },
+  randomOn: { schedule: ALWAYS, lock: randomText(8), on: true },
   randomChallenged: {
+    schedule: ALWAYS,
     lock: randomText(8),
     on: true,
     pending: { type: "challenge", words: CHALLENGE },
   },
-  randomOff: { lock: randomText(8), on: false },
-  delayOn: { lock: delay(60), on: true },
+  randomOff: { schedule: ALWAYS, lock: randomText(8), on: false },
+  delayOn: { schedule: ALWAYS, lock: delay(60), on: true },
   delayWaiting: {
+    schedule: ALWAYS,
     lock: delay(60),
     on: true,
     pending: { type: "wait", endsAt: NOON.monotonic + 30 * MINUTE },
   },
-  delayWaitEnded: { lock: delay(60), on: true, pending: { type: "wait", endsAt: NOON.monotonic } },
-  delayOff: { lock: delay(60), on: false },
+  delayWaitEnded: {
+    schedule: ALWAYS,
+    lock: delay(60),
+    on: true,
+    pending: { type: "wait", endsAt: NOON.monotonic },
+  },
+  delayOff: { schedule: ALWAYS, lock: delay(60), on: false },
 } satisfies Record<string, LockState>;
 type StateName = keyof typeof STATES;
 const STATE_NAMES = Object.keys(STATES) as StateName[];
 
-const UNLOCKED: Record<StateName, boolean> = {
-  none: true,
-  scheduleLocked: false,
-  scheduleInWindow: true,
-  scheduleOff: true,
-  untilLocked: false,
-  untilPassed: true,
-  randomOn: false,
-  randomChallenged: false,
-  randomOff: true,
-  delayOn: false,
-  delayWaiting: false,
-  delayWaitEnded: true,
-  delayOff: true,
+/** Whether the text is withheld. */
+const BLOCKED: Record<StateName, boolean> = {
+  none: false,
+  noneOn: true,
+  weeklyBlocked: true,
+  weeklyOpen: false,
+  rangeLocked: true,
+  rangeUnlocked: true,
+  rangeLockMode: true,
+  rangeOff: false,
+  weeklyOpenLocked: false,
+  weeklyBlockedLocked: true,
+  untilLocked: true,
+  untilPassed: false,
+  randomOn: true,
+  randomChallenged: true,
+  randomOff: false,
+  delayOn: true,
+  delayWaiting: true,
+  delayWaitEnded: false,
+  delayOff: false,
 };
 
-/** A tighter lock of the same type: a shorter window, a later date, more words, a longer wait. */
+/** Whether the entry cannot be turned off, loosened or deleted. */
+const LOCKED: Record<StateName, boolean> = {
+  none: false,
+  noneOn: false,
+  weeklyBlocked: false,
+  weeklyOpen: false,
+  rangeLocked: true,
+  rangeUnlocked: false,
+  rangeLockMode: true,
+  rangeOff: false,
+  weeklyOpenLocked: true,
+  weeklyBlockedLocked: true,
+  untilLocked: true,
+  untilPassed: false,
+  randomOn: true,
+  randomChallenged: true,
+  randomOff: false,
+  delayOn: true,
+  delayWaiting: true,
+  delayWaitEnded: false,
+  delayOff: false,
+};
+
+/** A tighter lock of the same type: more locked hours, a later date, more words, a longer wait. */
 const TIGHTER: Record<StateName, Lock | undefined> = {
   none: undefined,
-  scheduleLocked: schedule(["20:30", "21:00"]),
-  scheduleInWindow: schedule(["11:00", "12:30"]),
-  scheduleOff: schedule(["20:30", "21:00"]),
+  noneOn: undefined,
+  weeklyBlocked: undefined,
+  weeklyOpen: undefined,
+  rangeLocked: unlockIn("20:30", "21:00"),
+  rangeUnlocked: unlockIn("11:00", "12:30"),
+  rangeLockMode: lockIn("08:00", "18:00"),
+  rangeOff: unlockIn("20:30", "21:00"),
+  weeklyOpenLocked: randomText(10),
+  weeklyBlockedLocked: until("2026-12-20T09:00-05:00"),
   untilLocked: until("2026-12-20T09:00-05:00"),
   untilPassed: until("2026-12-20T09:00-05:00"),
   randomOn: randomText(10),
@@ -106,14 +186,20 @@ const TIGHTER: Record<StateName, Lock | undefined> = {
 };
 
 /**
- * A looser lock of the same type: an extra window, an earlier (still future)
- * date, fewer words, a shorter wait.
+ * A looser lock of the same type: fewer locked hours, an earlier (still
+ * future) date, fewer words, a shorter wait.
  */
 const LOOSER: Record<StateName, Lock | undefined> = {
   none: undefined,
-  scheduleLocked: schedule(["20:00", "22:00"], ["12:30", "13:00"]),
-  scheduleInWindow: schedule(["11:00", "13:00"], ["15:00", "16:00"]),
-  scheduleOff: schedule(["20:00", "22:00"], ["12:30", "13:00"]),
+  noneOn: undefined,
+  weeklyBlocked: undefined,
+  weeklyOpen: undefined,
+  rangeLocked: unlockIn("19:00", "22:00"),
+  rangeUnlocked: unlockIn("11:00", "14:00"),
+  rangeLockMode: lockIn("10:00", "16:00"),
+  rangeOff: unlockIn("19:00", "22:00"),
+  weeklyOpenLocked: randomText(4),
+  weeklyBlockedLocked: until("2026-12-05T09:00-05:00"),
   untilLocked: until("2026-12-05T09:00-05:00"),
   untilPassed: undefined,
   randomOn: randomText(4),
@@ -127,12 +213,18 @@ const LOOSER: Record<StateName, Lock | undefined> = {
 
 /** A lock of another type. */
 const OTHER_TYPE: Record<StateName, Lock> = {
-  none: schedule(["20:00", "22:00"]),
-  scheduleLocked: until("2026-12-10T09:00-05:00"),
-  scheduleInWindow: until("2026-12-10T09:00-05:00"),
-  scheduleOff: until("2026-12-10T09:00-05:00"),
-  untilLocked: schedule(["20:00", "22:00"]),
-  untilPassed: schedule(["20:00", "22:00"]),
+  none: unlockIn("20:00", "22:00"),
+  noneOn: lockIn("09:00", "17:00"),
+  weeklyBlocked: delay(60),
+  weeklyOpen: randomText(8),
+  rangeLocked: until("2026-12-10T09:00-05:00"),
+  rangeUnlocked: until("2026-12-10T09:00-05:00"),
+  rangeLockMode: until("2026-12-10T09:00-05:00"),
+  rangeOff: until("2026-12-10T09:00-05:00"),
+  weeklyOpenLocked: delay(60),
+  weeklyBlockedLocked: randomText(8),
+  untilLocked: unlockIn("20:00", "22:00"),
+  untilPassed: unlockIn("20:00", "22:00"),
   randomOn: delay(60),
   randomChallenged: delay(60),
   randomOff: delay(60),
@@ -142,8 +234,29 @@ const OTHER_TYPE: Record<StateName, Lock> = {
   delayOff: randomText(8),
 };
 
+/** A schedule with blocked time added. Blocked at all times, there is none to add. */
+const MORE_BLOCKED: Partial<Record<StateName, Schedule>> = {
+  weeklyBlocked: blocks(["08:00", "18:00"]),
+  weeklyOpen: blocks(["20:00", "22:00"], ["11:00", "13:00"]),
+  weeklyOpenLocked: blocks(["19:00", "23:00"]),
+  weeklyBlockedLocked: ALWAYS,
+};
+
+/** A schedule with blocked time removed. */
+const LESS_BLOCKED: Record<StateName, Schedule> = {
+  ...(Object.fromEntries(STATE_NAMES.map((s) => [s, blocks(["09:00", "17:00"])])) as Record<
+    StateName,
+    Schedule
+  >),
+  weeklyBlocked: blocks(["10:00", "16:00"]),
+  weeklyOpen: blocks(["20:30", "22:00"]),
+  weeklyOpenLocked: blocks(["21:00", "22:00"]),
+  weeklyBlockedLocked: blocks(["09:00", "12:00"]),
+};
+
 const always = () => true;
-const whileUnlocked = (s: StateName) => UNLOCKED[s];
+const whileNotBlocked = (s: StateName) => !BLOCKED[s];
+const whileUnlocked = (s: StateName) => !LOCKED[s];
 
 /** One row of the access table from the design doc. */
 interface AccessRow {
@@ -154,30 +267,43 @@ interface AccessRow {
   expected: (s: StateName) => boolean;
   /** Whether it went through; by default, whether it was allowed. */
   outcome?: (decision: Decision) => boolean;
+  /** Which state stands in the way: a refusal says when that next changes by itself. */
+  gate?: "blocked" | "locked";
 }
 
 const ACCESS_TABLE: AccessRow[] = [
-  { action: "Reveal an entry's text", make: () => ({ type: "reveal" }), expected: whileUnlocked },
-  { action: "Edit an entry's text", make: () => ({ type: "editText" }), expected: whileUnlocked },
+  {
+    action: "Reveal an entry's text",
+    make: () => ({ type: "reveal" }),
+    expected: whileNotBlocked,
+    gate: "blocked",
+  },
+  {
+    action: "Edit an entry's text",
+    make: () => ({ type: "editText" }),
+    expected: whileNotBlocked,
+    gate: "blocked",
+  },
   { action: "Rename an entry", make: () => ({ type: "rename" }), expected: always },
   {
-    action: "Turn a lock off",
+    action: "Turn an entry off",
     // With the right words wherever a challenge is showing.
     make: (s) => {
       const { pending } = STATES[s] as LockState;
       return { type: "turnOff", answer: pending?.type === "challenge" ? pending.words.join(" ") : undefined };
     },
-    // Already off counts as done. A random text lock turns off once its
-    // challenge is answered; asking a delay lock to turn off only starts its
-    // wait, so the lock is still on afterwards.
-    expected: (s) => UNLOCKED[s] || s === "randomChallenged",
+    // Already off counts as done. A random text lock lets go once its
+    // challenge is answered; asking to turn off an entry with a delay lock
+    // only starts its wait, so the entry is still on afterwards.
+    expected: (s) => !LOCKED[s] || s === "randomChallenged",
     outcome: (d) => d.allowed && !evaluateLock(d.state, NOON).on,
+    gate: "locked",
   },
   {
-    action: "Turn a lock back on",
+    action: "Turn an entry on",
     make: () => ({ type: "turnOn" }),
-    // No lock has nothing to turn on; a passed date needs a new date instead.
-    expected: (s) => s !== "none" && s !== "untilPassed",
+    // A passed date needs a new date instead.
+    expected: (s) => s !== "untilPassed",
   },
   {
     action: "Tighten a lock without changing its type",
@@ -185,162 +311,365 @@ const ACCESS_TABLE: AccessRow[] = [
     expected: always,
   },
   {
+    action: "Add blocked time to a schedule",
+    make: (s) => MORE_BLOCKED[s] && { type: "setSchedule", schedule: MORE_BLOCKED[s] },
+    expected: always,
+  },
+  {
     action: "Loosen a lock",
     make: (s) => LOOSER[s] && { type: "setLock", lock: LOOSER[s] },
     expected: whileUnlocked,
+    gate: "locked",
   },
   {
     action: "Change a lock's type",
     make: (s) => ({ type: "setLock", lock: OTHER_TYPE[s] }),
     expected: whileUnlocked,
+    gate: "locked",
   },
   {
     action: "Remove a lock",
-    make: () => ({ type: "setLock", lock: { type: "none" } }),
+    make: () => ({ type: "setLock", lock: NONE }),
     expected: whileUnlocked,
+    gate: "locked",
   },
-  { action: "Delete an entry", make: () => ({ type: "delete" }), expected: whileUnlocked },
+  {
+    action: "Remove blocked time from a schedule",
+    make: (s) => ({ type: "setSchedule", schedule: LESS_BLOCKED[s] }),
+    expected: whileUnlocked,
+    gate: "locked",
+  },
+  {
+    action: "Delete an entry",
+    make: () => ({ type: "delete" }),
+    expected: whileUnlocked,
+    gate: "locked",
+  },
 ];
 
-test("the fake clock's states are locked and unlocked as expected", () => {
+test("the fake clock's states are blocked and locked as expected", () => {
   for (const name of STATE_NAMES) {
-    assert.equal(evaluateLock(STATES[name], NOON).unlocked, UNLOCKED[name], name);
+    const { blocked, locked } = evaluateLock(STATES[name], NOON);
+    assert.deepEqual({ blocked, locked }, { blocked: BLOCKED[name], locked: LOCKED[name] }, name);
   }
 });
 
-for (const { action: label, make, expected, outcome = (d: Decision) => d.allowed } of ACCESS_TABLE) {
+for (const { action: label, make, expected, outcome = (d: Decision) => d.allowed, gate } of ACCESS_TABLE) {
   test(`access table: ${label}`, () => {
     for (const name of STATE_NAMES) {
       const action = make(name);
       if (action === undefined) continue;
       const decision = decide(STATES[name], action, NOON);
       assert.equal(outcome(decision), expected(name), `${label} with ${name}: ${reasonOf(decision)}`);
-      // Refusals for a locked entry say when it next unlocks by itself, if
-      // it ever does.
-      if (!decision.allowed && !UNLOCKED[name]) {
+      // A refusal for a blocked or locked entry says when that next changes
+      // by itself, if it ever does.
+      if (!decision.allowed && gate !== undefined) {
+        const now = evaluateLock(STATES[name], NOON);
         assert.equal(decision.status, 423, `${label} with ${name}`);
-        assert.equal(decision.unlocksAt, evaluateLock(STATES[name], NOON).changesAt, `${label} with ${name}`);
+        assert.equal(
+          decision.changesAt,
+          gate === "blocked" ? now.blockChangesAt : now.lockChangesAt,
+          `${label} with ${name}`,
+        );
       }
     }
   });
 }
 
-test("access table: Add an entry, at any time and with any lock", () => {
-  const locks: Lock[] = [{ type: "none" }, ...STATE_NAMES.map((s) => OTHER_TYPE[s])];
+test("access table: Add an entry, at any time and with any lock and schedule", () => {
+  const locks: Lock[] = [NONE, ...STATE_NAMES.map((s) => OTHER_TYPE[s])];
   for (const lock of locks) {
     for (const clock of [NOON, at("2026-12-01T21:00-05:00"), at("2026-12-09T09:00-05:00")]) {
-      const decision = decide(NO_LOCK, { type: "setLock", lock }, clock);
-      assert.deepEqual(decision, {
-        allowed: true,
-        state: { lock, on: lock.type !== "none" },
-      });
+      for (const schedule of [ALWAYS, blocks(["09:00", "17:00"]), blocks()]) {
+        // A new entry is its schedule set, then its lock, from NO_LOCK.
+        const scheduled = decide(NO_LOCK, { type: "setSchedule", schedule }, clock);
+        assert.deepEqual(scheduled, { allowed: true, state: { schedule, lock: NONE, on: false } });
+        const decision = decide(allowedState(scheduled), { type: "setLock", lock }, clock);
+        assert.deepEqual(decision, {
+          allowed: true,
+          state: { schedule, lock, on: lock.type !== "none" },
+        });
+      }
     }
   }
 });
 
-test("a reveal refused while locked says what the lock still needs", () => {
-  assert.deepEqual(decide(STATES.scheduleLocked, { type: "reveal" }, NOON), {
+test("a reveal refused while blocked says what the text is waiting for", () => {
+  const refusal = (name: StateName) => decide(STATES[name], { type: "reveal" }, NOON);
+  assert.deepEqual(refusal("weeklyBlocked"), {
     allowed: false,
     status: 423,
-    reason: "This entry is locked. The next window opens Tue, Dec 1, 2026, 20:00 EST.",
-    unlocksAt: Date.parse("2026-12-01T20:00-05:00"),
+    reason: "This entry is blocked. The block ends Tue, Dec 1, 2026, 17:00 EST.",
+    changesAt: Date.parse("2026-12-01T17:00-05:00"),
   });
-  assert.deepEqual(decide(STATES.untilLocked, { type: "reveal" }, NOON), {
+  // Blocked at all times, the text waits for the entry to be turned off.
+  assert.deepEqual(refusal("noneOn"), {
     allowed: false,
     status: 423,
-    reason: "This entry is locked. It unlocks Thu, Dec 10, 2026, 09:00 EST.",
-    unlocksAt: Date.parse("2026-12-10T09:00-05:00"),
+    reason: "This entry is blocked. It can be turned off now.",
   });
-  assert.deepEqual(decide(STATES.randomOn, { type: "reveal" }, NOON), {
+  assert.deepEqual(refusal("rangeUnlocked"), {
     allowed: false,
     status: 423,
-    reason: "This entry is locked. Typing 8 random words turns the lock off.",
+    reason: "This entry is blocked. It can be turned off now.",
   });
-  assert.deepEqual(decide(STATES.delayOn, { type: "reveal" }, NOON), {
+  assert.deepEqual(refusal("rangeLocked"), {
     allowed: false,
     status: 423,
-    reason: "This entry is locked. Asking to turn the lock off starts a wait of 1 hour.",
+    reason: "This entry is blocked. It can be turned off from Tue, Dec 1, 2026, 20:00 EST.",
   });
-  assert.deepEqual(decide(STATES.delayWaiting, { type: "reveal" }, NOON), {
+  assert.deepEqual(refusal("untilLocked"), {
     allowed: false,
     status: 423,
-    reason: "This entry is locked. The wait ends Tue, Dec 1, 2026, 12:30 EST.",
-    unlocksAt: Date.parse("2026-12-01T12:30-05:00"),
+    reason: "This entry is blocked. It unlocks Thu, Dec 10, 2026, 09:00 EST.",
+    changesAt: Date.parse("2026-12-10T09:00-05:00"),
+  });
+  assert.deepEqual(refusal("randomOn"), {
+    allowed: false,
+    status: 423,
+    reason: "This entry is blocked. Typing 8 random words turns it off.",
+  });
+  assert.deepEqual(refusal("delayOn"), {
+    allowed: false,
+    status: 423,
+    reason: "This entry is blocked. Asking to turn it off starts a wait of 1 hour.",
+  });
+  assert.deepEqual(refusal("delayWaiting"), {
+    allowed: false,
+    status: 423,
+    reason: "This entry is blocked. The wait ends Tue, Dec 1, 2026, 12:30 EST.",
+    changesAt: Date.parse("2026-12-01T12:30-05:00"),
   });
 });
 
-test("a schedule lock opens in its window and closes again after it", () => {
-  const state = STATES.scheduleInWindow;
+test("a weekly schedule blocks the text inside its blocks and lets it out between them", () => {
+  const state = STATES.weeklyBlocked;
   assert.deepEqual(evaluateLock(state, NOON), {
     on: true,
-    unlocked: true,
+    blocked: true,
+    locked: false,
     canTurnOff: true,
     canTurnOn: false,
-    changesAt: Date.parse("2026-12-01T13:00-05:00"),
+    blockChangesAt: Date.parse("2026-12-01T17:00-05:00"),
+    lockChangesAt: undefined,
   });
+  assert.equal(decide(state, { type: "reveal" }, NOON).allowed, false);
+
+  // The block ends by itself, and the next one starts a week later.
+  const after = at("2026-12-01T17:00-05:00");
+  assert.deepEqual(evaluateLock(state, after), {
+    on: true,
+    blocked: false,
+    locked: false,
+    canTurnOff: true,
+    canTurnOn: false,
+    blockChangesAt: Date.parse("2026-12-08T09:00-05:00"),
+    lockChangesAt: undefined,
+  });
+  assert.equal(decide(state, { type: "reveal" }, after).allowed, true);
+
+  // A weekly schedule with no blocks never blocks.
+  const empty = evaluateLock({ schedule: blocks(), lock: randomText(8), on: true }, NOON);
+  assert.deepEqual(
+    { blocked: empty.blocked, locked: empty.locked, blockChangesAt: empty.blockChangesAt },
+    { blocked: false, locked: true, blockChangesAt: undefined },
+  );
+});
+
+test("between its blocks, a locked entry shows its text but keeps its settings", () => {
+  const state = STATES.weeklyOpenLocked;
   assert.equal(decide(state, { type: "reveal" }, NOON).allowed, true);
+  assert.equal(decide(state, { type: "editText" }, NOON).allowed, true);
+
+  const refusals: [EntryAction, RegExp][] = [
+    [{ type: "turnOff" }, /no words to check the answer against/],
+    [{ type: "delete" }, /only be deleted while it is unlocked\. Typing 8 random words turns it off\./],
+    [{ type: "setSchedule", schedule: blocks(["21:00", "22:00"]) }, /blocked time can only be added, not removed/],
+    [{ type: "setSchedule", schedule: blocks() }, /blocked time can only be added, not removed/],
+    [{ type: "setLock", lock: NONE }, /only be removed or changed to another type while/],
+  ];
+  for (const [action, reason] of refusals) {
+    const decision = decide(state, action, NOON);
+    assert.equal(decision.allowed, false, action.type);
+    assert.match(reasonOf(decision), reason);
+  }
+
+  // Blocked time can still be added, up to all of it.
+  for (const schedule of [blocks(["20:00", "22:00"], ["06:00", "07:00"]), blocks(["18:00", "23:00"]), ALWAYS]) {
+    const decision = decide(state, { type: "setSchedule", schedule }, NOON);
+    assert.deepEqual(decision, { allowed: true, state: { ...state, schedule } });
+  }
+});
+
+test("a time range lock unlocks by the hour, and the entry stays blocked until it is turned off", () => {
+  const state = STATES.rangeUnlocked;
+  assert.deepEqual(evaluateLock(state, NOON), {
+    on: true,
+    blocked: true,
+    locked: false,
+    canTurnOff: true,
+    canTurnOn: false,
+    blockChangesAt: undefined,
+    lockChangesAt: Date.parse("2026-12-01T13:00-05:00"),
+  });
+  // Unlocked hours do not let the text out by themselves.
+  assert.equal(decide(state, { type: "reveal" }, NOON).allowed, false);
 
   const after = at("2026-12-01T13:00-05:00");
   assert.deepEqual(evaluateLock(state, after), {
     on: true,
-    unlocked: false,
+    blocked: true,
+    locked: true,
     canTurnOff: false,
     canTurnOn: false,
-    changesAt: Date.parse("2026-12-08T11:00-05:00"),
+    blockChangesAt: undefined,
+    lockChangesAt: Date.parse("2026-12-08T11:00-05:00"),
   });
-  assert.equal(decide(state, { type: "reveal" }, after).allowed, false);
-});
+  const tooLate = decide(state, { type: "turnOff" }, after);
+  assert.equal(
+    reasonOf(tooLate),
+    "The entry can only be turned off in its unlocked hours. It unlocks Tue, Dec 8, 2026, 11:00 EST.",
+  );
 
-test("a schedule lock turned off in its window stays off after the window closes", () => {
-  const off = allowedState(decide(STATES.scheduleInWindow, { type: "turnOff" }, NOON));
+  // Turned off in its unlocked hours, it stays off after they end.
+  const off = allowedState(decide(state, { type: "turnOff" }, NOON));
   assert.equal(off.on, false);
   const later = at("2026-12-03T12:00-05:00");
   assert.deepEqual(evaluateLock(off, later), {
     on: false,
-    unlocked: true,
+    blocked: false,
+    locked: false,
     canTurnOff: false,
     canTurnOn: true,
-    changesAt: undefined,
+    blockChangesAt: undefined,
+    lockChangesAt: undefined,
   });
+  assert.equal(decide(off, { type: "reveal" }, later).allowed, true);
 
-  // Turning it back on locks it at once, outside a window.
+  // Turning it back on blocks and locks it at once, outside those hours.
   const on = allowedState(decide(off, { type: "turnOn" }, later));
-  assert.deepEqual(on, STATES.scheduleInWindow);
-  assert.equal(evaluateLock(on, later).unlocked, false);
+  assert.deepEqual(on, state);
+  assert.deepEqual(
+    { blocked: evaluateLock(on, later).blocked, locked: evaluateLock(on, later).locked },
+    { blocked: true, locked: true },
+  );
 });
 
-test("an until-date lock turns off by itself when the date passes", () => {
+test("a time range lock in lock mode is locked inside its range", () => {
+  const state = STATES.rangeLockMode;
+  assert.deepEqual(
+    { locked: evaluateLock(state, NOON).locked, lockChangesAt: evaluateLock(state, NOON).lockChangesAt },
+    { locked: true, lockChangesAt: Date.parse("2026-12-01T17:00-05:00") },
+  );
+  const evening = at("2026-12-01T18:00-05:00");
+  assert.deepEqual(
+    { locked: evaluateLock(state, evening).locked, lockChangesAt: evaluateLock(state, evening).lockChangesAt },
+    { locked: false, lockChangesAt: Date.parse("2026-12-08T09:00-05:00") },
+  );
+  assert.equal(allowedState(decide(state, { type: "turnOff" }, evening)).on, false);
+});
+
+test("a time range lock is tighter when it has every locked hour of the other", () => {
+  const tighter = (next: Lock, current: Lock) => isTighter(next, current);
+  // Fewer unlocked hours, or more locked ones.
+  assert.equal(tighter(unlockIn("20:30", "21:00"), unlockIn("20:00", "22:00")), true);
+  assert.equal(tighter(unlockIn("20:00", "22:01"), unlockIn("20:00", "22:00")), false);
+  assert.equal(tighter(unlockIn("19:00", "21:00"), unlockIn("20:00", "22:00")), false);
+  assert.equal(tighter(lockIn("08:00", "18:00"), lockIn("09:00", "17:00")), true);
+  assert.equal(tighter(lockIn("09:30", "17:00"), lockIn("09:00", "17:00")), false);
+  // The mode can change, as long as no locked hour is lost.
+  assert.equal(tighter(unlockIn("17:00", "09:00"), lockIn("09:00", "17:00")), true);
+  assert.equal(tighter(lockIn("09:00", "17:00"), unlockIn("17:00", "09:00")), false);
+  // A day taken out of an unlock range adds locked hours; out of a lock range, it removes them.
+  const days = (lock: Lock, days: Weekday[]): Lock => ({ ...lock, days } as Lock);
+  assert.equal(tighter(unlockIn("20:00", "22:00"), days(unlockIn("20:00", "22:00"), [1, TUE])), true);
+  assert.equal(tighter(lockIn("09:00", "17:00"), days(lockIn("09:00", "17:00"), [1, TUE])), false);
+});
+
+test("a schedule covers another when it blocks at every moment the other does", () => {
+  const weekdays: Schedule = {
+    type: "weekly",
+    blocks: [{ days: [1, 2, 3, 4, 5], start: "09:00", end: "17:00" }],
+  };
+  const wholeWeek: Schedule = {
+    type: "weekly",
+    blocks: [{ days: EVERY_DAY, start: "00:00", end: "00:00" }],
+  };
+  assert.equal(covers(ALWAYS, weekdays), true);
+  assert.equal(covers(ALWAYS, ALWAYS), true);
+  assert.equal(covers(weekdays, ALWAYS), false);
+  // Blocks that fill the week are as good as blocked at all times.
+  assert.equal(covers(wholeWeek, ALWAYS), true);
+  assert.equal(covers(weekdays, blocks(["09:00", "17:00"])), true);
+  assert.equal(covers(blocks(["09:00", "17:00"]), weekdays), false);
+  assert.equal(covers(blocks(), blocks()), true);
+  assert.equal(covers(blocks(), blocks(["09:00", "09:01"])), false);
+});
+
+test("an entry with an until-date lock turns off by itself when the date passes", () => {
   const state = STATES.untilLocked;
   const date = Date.parse("2026-12-10T09:00-05:00");
   assert.deepEqual(evaluateLock(state, at("2026-12-10T08:59:59.999-05:00")), {
     on: true,
-    unlocked: false,
+    blocked: true,
+    locked: true,
     canTurnOff: false,
     canTurnOn: false,
-    changesAt: date,
+    blockChangesAt: date,
+    lockChangesAt: date,
   });
   assert.deepEqual(evaluateLock(state, { ...NOON, now: date }), {
     on: false,
-    unlocked: true,
+    blocked: false,
+    locked: false,
     canTurnOff: false,
     canTurnOn: false,
-    changesAt: undefined,
+    blockChangesAt: undefined,
+    lockChangesAt: undefined,
   });
 
   // Turning it back on needs a new future date.
   const later = at("2026-12-11T09:00-05:00");
   const turnOn = decide(state, { type: "turnOn" }, later);
   assert.equal(turnOn.allowed, false);
+  assert.equal(!turnOn.allowed && turnOn.status, 409);
   assert.match(reasonOf(turnOn), /Set a new date in the future/);
   const relocked = decide(state, { type: "setLock", lock: until("2026-12-24T09:00-05:00") }, later);
-  assert.equal(relocked.allowed && evaluateLock(relocked.state, later).unlocked, false);
+  assert.equal(relocked.allowed && evaluateLock(relocked.state, later).locked, true);
 });
 
-test("a random text lock turns off only with the words of its current challenge", () => {
+test("a block ends early when the entry turns off inside it, and never starts after", () => {
+  const untilThree = until("2026-12-01T15:00-05:00");
+  const three = Date.parse("2026-12-01T15:00-05:00");
+  // Blocked until 17:00, but the entry turns off at 15:00.
+  const inside: LockState = { schedule: blocks(["09:00", "17:00"]), lock: untilThree, on: true };
+  assert.equal(evaluateLock(inside, NOON).blockChangesAt, three);
+  // The date comes after the block has ended by itself.
+  assert.equal(
+    evaluateLock(STATES.weeklyBlockedLocked, NOON).blockChangesAt,
+    Date.parse("2026-12-01T17:00-05:00"),
+  );
+  // The 20:00 block would start after the entry has turned off.
+  const before: LockState = { schedule: blocks(["20:00", "22:00"]), lock: untilThree, on: true };
+  assert.deepEqual(
+    { blocked: evaluateLock(before, NOON).blocked, blockChangesAt: evaluateLock(before, NOON).blockChangesAt },
+    { blocked: false, blockChangesAt: undefined },
+  );
+  // A running wait ends a block the same way.
+  const waiting: LockState = {
+    schedule: blocks(["09:00", "17:00"]),
+    lock: delay(60),
+    on: true,
+    pending: { type: "wait", endsAt: NOON.monotonic + 30 * MINUTE },
+  };
+  assert.equal(evaluateLock(waiting, NOON).blockChangesAt, NOON.now + 30 * MINUTE);
+});
+
+test("a random text lock lets go only for the words of its current challenge", () => {
   const started = decide(STATES.randomOn, { type: "startChallenge", words: CHALLENGE }, NOON);
   assert.deepEqual(allowedState(started), STATES.randomChallenged);
-  // Only a random text lock that is on has words to type.
-  for (const state of [STATES.randomOff, STATES.scheduleLocked, NO_LOCK]) {
+  // Only an entry that is on with a random text lock has words to type.
+  for (const state of [STATES.randomOff, STATES.rangeLocked, NO_LOCK]) {
     const refused = decide(state, { type: "startChallenge", words: CHALLENGE }, NOON);
     assert.equal(!refused.allowed && refused.status, 409);
   }
@@ -366,27 +695,30 @@ test("a random text lock turns off only with the words of its current challenge"
   // Spaces between and around the words do not count.
   const answer = `  ${CHALLENGE.join("   ")}\n`;
   const off = decide(STATES.randomChallenged, { type: "turnOff", answer }, NOON);
-  assert.deepEqual(allowedState(off), { lock: randomText(8), on: false });
+  assert.deepEqual(allowedState(off), STATES.randomOff);
 
-  // Turning the lock on, or setting it again, drops the challenge.
+  // Turning the entry on, or setting the lock again, drops the challenge.
   assert.deepEqual(allowedState(decide(STATES.randomChallenged, { type: "turnOn" }, NOON)), STATES.randomOn);
   const tighter = decide(STATES.randomChallenged, { type: "setLock", lock: randomText(10) }, NOON);
-  assert.deepEqual(allowedState(tighter), { lock: randomText(10), on: true });
+  assert.deepEqual(allowedState(tighter), { schedule: ALWAYS, lock: randomText(10), on: true });
 });
 
 test("a delay lock's wait runs on the monotonic clock, so changing the system clock does not shorten it", () => {
   const waiting = allowedState(decide(STATES.delayOn, { type: "turnOff" }, NOON));
   assert.deepEqual(waiting, {
+    schedule: ALWAYS,
     lock: delay(60),
     on: true,
     pending: { type: "wait", endsAt: NOON.monotonic + 60 * MINUTE },
   });
   assert.deepEqual(evaluateLock(waiting, NOON), {
     on: true,
-    unlocked: false,
+    blocked: true,
+    locked: true,
     canTurnOff: false,
     canTurnOn: false,
-    changesAt: NOON.now + 60 * MINUTE,
+    blockChangesAt: NOON.now + 60 * MINUTE,
+    lockChangesAt: NOON.now + 60 * MINUTE,
   });
 
   // Asking again does not restart the wait.
@@ -396,57 +728,85 @@ test("a delay lock's wait runs on the monotonic clock, so changing the system cl
   // A week later on the system clock, but 59 minutes on the monotonic clock:
   // still locked. Only the end shown moves with the system clock.
   const clockForward = at("2026-12-08T12:00-05:00", 59 * MINUTE);
-  assert.equal(evaluateLock(waiting, clockForward).unlocked, false);
-  assert.equal(evaluateLock(waiting, clockForward).changesAt, clockForward.now + MINUTE);
+  assert.equal(evaluateLock(waiting, clockForward).locked, true);
+  assert.equal(evaluateLock(waiting, clockForward).lockChangesAt, clockForward.now + MINUTE);
   assert.equal(decide(waiting, { type: "reveal" }, clockForward).allowed, false);
   assert.equal(settleLock(waiting, clockForward), waiting);
 
   // An hour on the monotonic clock, even with the system clock set back:
-  // the lock is off.
+  // the entry is off.
   const clockBack = at("2026-11-01T12:00-05:00", 60 * MINUTE);
   assert.deepEqual(evaluateLock(waiting, clockBack), {
     on: false,
-    unlocked: true,
+    blocked: false,
+    locked: false,
     canTurnOff: false,
     canTurnOn: true,
-    changesAt: undefined,
+    blockChangesAt: undefined,
+    lockChangesAt: undefined,
   });
   assert.equal(decide(waiting, { type: "reveal" }, clockBack).allowed, true);
-  assert.deepEqual(settleLock(waiting, clockBack), { lock: delay(60), on: false });
+  assert.deepEqual(settleLock(waiting, clockBack), STATES.delayOff);
 });
 
-test("turning a delay lock on, or setting it again, cancels its wait", () => {
+test("turning an entry with a delay lock on, or setting the lock again, cancels its wait", () => {
   assert.deepEqual(allowedState(decide(STATES.delayWaiting, { type: "turnOn" }, NOON)), STATES.delayOn);
   const longer = decide(STATES.delayWaiting, { type: "setLock", lock: delay(90) }, NOON);
-  assert.deepEqual(allowedState(longer), { lock: delay(90), on: true });
+  assert.deepEqual(allowedState(longer), { schedule: ALWAYS, lock: delay(90), on: true });
 
   // Turned back on after its wait has ended, it needs a new wait.
   const relocked = allowedState(decide(STATES.delayWaitEnded, { type: "turnOn" }, NOON));
   assert.deepEqual(relocked, STATES.delayOn);
-  assert.equal(evaluateLock(relocked, NOON).unlocked, false);
+  assert.equal(evaluateLock(relocked, NOON).locked, true);
 });
 
-test("setting or changing a lock turns it on", () => {
-  const same = decide(STATES.scheduleOff, { type: "setLock", lock: STATES.scheduleOff.lock }, NOON);
-  assert.deepEqual(same, { allowed: true, state: { lock: STATES.scheduleOff.lock, on: true } });
-  const changed = decide(STATES.scheduleOff, { type: "setLock", lock: OTHER_TYPE.scheduleOff }, NOON);
-  assert.deepEqual(changed, { allowed: true, state: { lock: OTHER_TYPE.scheduleOff, on: true } });
-  // Removing the lock leaves it off.
-  const removed = decide(STATES.scheduleOff, { type: "setLock", lock: { type: "none" } }, NOON);
+test("setting a lock other than none turns the entry on, and nothing else does", () => {
+  const { schedule, lock } = STATES.rangeOff;
+  const same = decide(STATES.rangeOff, { type: "setLock", lock }, NOON);
+  assert.deepEqual(same, { allowed: true, state: { schedule, lock, on: true } });
+  const changed = decide(STATES.rangeOff, { type: "setLock", lock: OTHER_TYPE.rangeOff }, NOON);
+  assert.deepEqual(changed, { allowed: true, state: { schedule, lock: OTHER_TYPE.rangeOff, on: true } });
+
+  // Removing the lock leaves the entry off, or on, as it was.
+  const removed = decide(STATES.rangeOff, { type: "setLock", lock: NONE }, NOON);
   assert.deepEqual(removed, { allowed: true, state: NO_LOCK });
+  const removedWhileOn = decide(STATES.rangeUnlocked, { type: "setLock", lock: NONE }, NOON);
+  assert.deepEqual(removedWhileOn, { allowed: true, state: STATES.noneOn });
+  // An entry whose date has passed is off, whatever was saved.
+  const removedAfterDate = decide(STATES.untilPassed, { type: "setLock", lock: NONE }, NOON);
+  assert.deepEqual(removedAfterDate, { allowed: true, state: NO_LOCK });
+
+  // A new schedule leaves the entry on or off as it was, and keeps a
+  // challenge or a running wait.
+  for (const name of ["rangeOff", "randomOff", "noneOn", "randomChallenged", "delayWaiting"] as const) {
+    const decision = decide(STATES[name], { type: "setSchedule", schedule: ALWAYS }, NOON);
+    assert.deepEqual(decision, { allowed: true, state: STATES[name] }, name);
+  }
+  const weekly = blocks(["09:00", "17:00"]);
+  const offStill = decide(STATES.rangeOff, { type: "setSchedule", schedule: weekly }, NOON);
+  assert.deepEqual(offStill, { allowed: true, state: { ...STATES.rangeOff, schedule: weekly } });
+
+  // An entry with no lock is turned on and off by hand.
+  const on = allowedState(decide(NO_LOCK, { type: "turnOn" }, NOON));
+  assert.deepEqual(on, STATES.noneOn);
+  assert.deepEqual(allowedState(decide(on, { type: "turnOff" }, NOON)), NO_LOCK);
 });
 
-test("refuses a schedule with no future window, on creation and when tightening", () => {
-  const noWindows: Lock = { type: "schedule", windows: [] };
-  const noDays: Lock = { type: "schedule", windows: [{ days: [], start: "09:00", end: "17:00" }] };
-  for (const lock of [noWindows, noDays]) {
-    for (const state of [NO_LOCK, STATES.scheduleLocked]) {
+test("refuses a time range with no unlocked hours, on creation and when tightening", () => {
+  const allWeek: Lock = { type: "timeRange", mode: "lock", days: EVERY_DAY, start: "00:00", end: "00:00" };
+  const overlapping: Lock = { type: "timeRange", mode: "lock", days: EVERY_DAY, start: "06:00", end: "06:00" };
+  const noDays: Lock = { type: "timeRange", mode: "unlock", days: [], start: "09:00", end: "17:00" };
+  for (const lock of [allWeek, overlapping, noDays]) {
+    for (const state of [NO_LOCK, STATES.rangeLocked]) {
       const decision = decide(state, { type: "setLock", lock }, NOON);
       assert.equal(decision.allowed, false);
       assert.equal(!decision.allowed && decision.status, 400);
-      assert.match(reasonOf(decision), /no window coming up/);
+      assert.match(reasonOf(decision), /no unlocked hours/);
     }
   }
+  // One unlocked minute a week is enough.
+  const almost: Lock = { type: "timeRange", mode: "lock", days: EVERY_DAY, start: "00:01", end: "00:00" };
+  assert.equal(decide(NO_LOCK, { type: "setLock", lock: almost }, NOON).allowed, true);
 });
 
 test("refuses an until date that is not in the future", () => {
@@ -459,9 +819,10 @@ test("refuses an until date that is not in the future", () => {
 
 test("explains why a lock cannot be loosened while locked", () => {
   const cases: [StateName, Lock, RegExp][] = [
-    ["scheduleLocked", LOOSER.scheduleLocked!, /windows can only be removed or shortened/],
+    ["rangeLocked", LOOSER.rangeLocked!, /locked hours can only be added, not removed/],
+    ["rangeLockMode", LOOSER.rangeLockMode!, /locked hours can only be added, not removed/],
     ["untilLocked", LOOSER.untilLocked!, /the date can only be moved later/],
-    ["untilLocked", { type: "none" }, /only be removed or changed to another type while/],
+    ["untilLocked", NONE, /only be removed or changed to another type while/],
     ["randomOn", LOOSER.randomOn!, /the number of words can only be raised/],
     ["delayWaiting", LOOSER.delayWaiting!, /the wait can only be made longer/],
     ["delayOn", OTHER_TYPE.delayOn, /only be removed or changed to another type while/],
@@ -471,11 +832,14 @@ test("explains why a lock cannot be loosened while locked", () => {
   }
 });
 
-test("parses locks into their stored form", () => {
+test("parses locks and schedules into their stored form", () => {
   assert.deepEqual(parseLock({ type: "none" }), { type: "none" });
-  assert.deepEqual(
-    parseLock({ type: "schedule", windows: [{ days: [5, 1, 5, 0], start: "22:00", end: "02:00" }] }),
-    { type: "schedule", windows: [{ days: [0, 1, 5], start: "22:00", end: "02:00" }] },
+  const range = parseLock({ start: "22:00", days: [5, 1, 5, 0], end: "02:00", mode: "unlock", type: "timeRange" });
+  assert.deepEqual(range, { type: "timeRange", mode: "unlock", days: [0, 1, 5], start: "22:00", end: "02:00" });
+  // The stored text depends on the order of the fields too.
+  assert.equal(
+    JSON.stringify(range),
+    '{"type":"timeRange","mode":"unlock","days":[0,1,5],"start":"22:00","end":"02:00"}',
   );
   assert.deepEqual(parseLock({ type: "until", until: "2026-12-10T09:00-05:00" }), {
     type: "until",
@@ -483,23 +847,33 @@ test("parses locks into their stored form", () => {
   });
   assert.deepEqual(parseLock({ type: "randomText", words: 100 }), { type: "randomText", words: 100 });
   assert.deepEqual(parseLock({ type: "delay", minutes: 43_200 }), { type: "delay", minutes: 43_200 });
+
+  assert.deepEqual(parseSchedule({ type: "always" }), { type: "always" });
+  assert.deepEqual(parseSchedule({ type: "weekly", blocks: [] }), { type: "weekly", blocks: [] });
+  assert.deepEqual(
+    parseSchedule({ type: "weekly", blocks: [{ end: "02:00", days: [5, 1, 5, 0], start: "22:00" }] }),
+    { type: "weekly", blocks: [{ days: [0, 1, 5], start: "22:00", end: "02:00" }] },
+  );
 });
 
-test("rejects malformed locks with a message that says what is wrong", () => {
-  const window = { days: [1], start: "09:00", end: "17:00" };
-  const cases: [unknown, RegExp][] = [
+test("rejects malformed locks and schedules with a message that says what is wrong", () => {
+  const range = { type: "timeRange", mode: "lock", days: [1], start: "09:00", end: "17:00" };
+  const block = { days: [1], start: "09:00", end: "17:00" };
+  const locks: [unknown, RegExp][] = [
     [null, /needs a type/],
-    [{ type: "forever" }, /must be "none", "schedule", "until", "randomText" or "delay"/],
-    [{ type: "none", windows: [] }, /unknown field "windows"/],
-    [{ type: "schedule" }, /at least one window/],
-    [{ type: "schedule", windows: [] }, /at least one window/],
-    [{ type: "schedule", windows: Array(51).fill(window) }, /at most 50 windows/],
-    [{ type: "schedule", windows: [{ ...window, days: [] }] }, /Window 1 needs at least one day/],
-    [{ type: "schedule", windows: [window, { ...window, days: [7] }] }, /Window 2 needs at least one day/],
-    [{ type: "schedule", windows: [{ ...window, days: [1.5] }] }, /needs at least one day/],
-    [{ type: "schedule", windows: [{ ...window, start: "24:00" }] }, /start time as HH:MM/],
-    [{ type: "schedule", windows: [{ ...window, end: "9:00" }] }, /end time as HH:MM/],
-    [{ type: "schedule", windows: [{ ...window, extra: 1 }] }, /Window 1 has an unknown field/],
+    [{ type: "forever" }, /must be "none", "timeRange", "until", "randomText" or "delay"/],
+    // The lock type from before schedules existed is no longer a lock.
+    [{ type: "schedule", windows: [block] }, /must be "none", "timeRange"/],
+    [{ type: "none", days: [] }, /unknown field "days"/],
+    [{ type: "timeRange" }, /needs a mode: "lock" or "unlock"/],
+    [{ ...range, mode: "open" }, /needs a mode: "lock" or "unlock"/],
+    [{ ...range, days: [] }, /The time range needs at least one day/],
+    [{ ...range, days: [7] }, /The time range needs at least one day/],
+    [{ ...range, days: [1.5] }, /needs at least one day/],
+    [{ ...range, days: undefined }, /needs at least one day/],
+    [{ ...range, start: "24:00" }, /The time range needs a start time as HH:MM/],
+    [{ ...range, end: "9:00" }, /The time range needs an end time as HH:MM/],
+    [{ ...range, windows: [] }, /The lock has an unknown field "windows"/],
     [{ type: "until" }, /ISO 8601 time with a UTC offset/],
     [{ type: "until", until: "2026-12-10T09:00" }, /ISO 8601 time with a UTC offset/],
     [{ type: "until", until: "tomorrow" }, /ISO 8601 time with a UTC offset/],
@@ -515,12 +889,28 @@ test("rejects malformed locks with a message that says what is wrong", () => {
     [{ type: "delay", minutes: 43_201 }, /whole number of minutes/],
     [{ type: "delay", minutes: 1.5 }, /whole number of minutes/],
   ];
-  for (const [input, message] of cases) {
-    assert.throws(
-      () => parseLock(input),
-      (err) => err instanceof InvalidLockError && message.test(err.message),
-      JSON.stringify(input),
-    );
+  const schedules: [unknown, RegExp][] = [
+    [null, /A schedule needs a type: "always" or "weekly"/],
+    ["always", /A schedule needs a type/],
+    [{ type: "daily" }, /must be "always" or "weekly"/],
+    [{ type: "always", blocks: [] }, /The schedule has an unknown field "blocks"/],
+    [{ type: "weekly" }, /needs a list of blocks/],
+    [{ type: "weekly", blocks: Array(501).fill(block) }, /at most 500 blocks/],
+    [{ type: "weekly", blocks: [null] }, /Block 1 must be an object/],
+    [{ type: "weekly", blocks: [{ ...block, days: [] }] }, /Block 1 needs at least one day/],
+    [{ type: "weekly", blocks: [block, { ...block, days: [7] }] }, /Block 2 needs at least one day/],
+    [{ type: "weekly", blocks: [{ ...block, start: "24:00" }] }, /Block 1 needs a start time as HH:MM/],
+    [{ type: "weekly", blocks: [{ ...block, end: "9:00" }] }, /Block 1 needs an end time as HH:MM/],
+    [{ type: "weekly", blocks: [{ ...block, mode: "lock" }] }, /Block 1 has an unknown field "mode"/],
+  ];
+  for (const [parse, cases] of [[parseLock, locks], [parseSchedule, schedules]] as const) {
+    for (const [input, message] of cases) {
+      assert.throws(
+        () => parse(input),
+        (err) => err instanceof InvalidLockError && message.test(err.message),
+        JSON.stringify(input),
+      );
+    }
   }
 });
 

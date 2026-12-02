@@ -8,12 +8,22 @@ import {
 } from "@coldbox/shared";
 import { api, formatTime, messageOf } from "./api";
 import { ChallengeForm } from "./ChallengeForm";
-import { draftFromLock, LockEditor, lockFromDraft, type LockDraft } from "./LockEditor";
+import { Countdown, formatAgo, formatWhen, useNow, WaitBar } from "./clock";
+import { CheckIcon, LockIcon, PlusIcon, UnlockIcon } from "./icons";
+import {
+  draftFromLock,
+  LOCK_TYPE_LABELS,
+  LockEditor,
+  lockFromDraft,
+  type LockDraft,
+} from "./LockEditor";
+import { Menu } from "./Menu";
+import { WeekStrip } from "./WeekStrip";
 
 /** What a locked entry's lock can be changed to, by lock type. */
 const TIGHTENING: Record<LockType, string> = {
   none: "",
-  schedule: "windows removed or shortened",
+  timeRange: "locked hours added",
   until: "the date moved later",
   randomText: "more words",
   delay: "a longer wait",
@@ -26,7 +36,7 @@ type TextView =
 
 interface Props {
   entry: EntrySummary;
-  /** The server's time zone, which schedule windows and dates are read in. */
+  /** The server's time zone, which time ranges and dates are read in. */
   timeZone: string;
   /** Called after a change, so the list can reload. */
   onChanged: () => Promise<void>;
@@ -38,21 +48,28 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
   const [lockDraft, setLockDraft] = useState<LockDraft | null>(null);
   /** A random text lock's challenge, while it is on screen. */
   const [challenge, setChallenge] = useState<string[] | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const { unlocked, on } = entry.status;
-  const lockedTitle = unlocked ? undefined : "The entry is locked.";
-  const waiting = entry.lock.type === "delay" && on && entry.status.changesAt !== undefined;
+  const { on, blocked, locked } = entry.status;
+  const waiting = entry.lock.type === "delay" && on && entry.status.lockChangesAt !== undefined;
+  // Often enough for "3 minutes ago" and the mark for now on a week strip.
+  const now = useNow(30_000);
 
-  // When the entry locks (a window closes, or the lock is turned on), the
-  // text leaves the screen.
+  // When the entry is blocked (a block starts, or the entry is turned on),
+  // the text leaves the screen.
   useEffect(() => {
-    if (!unlocked) setView({ kind: "hidden" });
-  }, [unlocked]);
+    if (blocked) setView({ kind: "hidden" });
+  }, [blocked]);
 
-  // A lock turned off elsewhere (another tab) has no words left to type.
+  // When it locks, so does a delete that was not confirmed.
+  useEffect(() => {
+    if (locked) setConfirmingDelete(false);
+  }, [locked]);
+
+  // An entry turned off elsewhere (another tab) has no words left to type.
   useEffect(() => {
     if (!on) setChallenge(null);
   }, [on]);
@@ -118,7 +135,7 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
   };
 
   const remove = () => {
-    if (!window.confirm(`Delete “${entry.name}”? Its text cannot be recovered.`)) return;
+    setConfirmingDelete(false);
     void run(async () => {
       await api.deleteEntry(entry.id);
       await onChanged();
@@ -137,23 +154,24 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
     });
   };
 
-  const switchLock = (change: (id: string) => Promise<EntrySummary>) =>
+  const switchOnOff = (change: (id: string) => Promise<EntrySummary>) =>
     run(async () => {
       await change(entry.id);
       await onChanged();
     });
 
-  // A schedule lock turns off at once and a delay lock starts its wait; a
-  // random text lock first shows the words to type.
+  // With no lock or a time range lock the entry turns off at once, and a
+  // delay lock starts its wait; a random text lock first shows the words to
+  // type.
   const turnOff = () =>
     entry.lock.type === "randomText"
       ? run(async () => setChallenge((await api.startChallenge(entry.id)).words))
-      : switchLock((id) => api.turnLockOff(id));
+      : switchOnOff((id) => api.turnOff(id));
 
   const submitAnswer = (answer: string) =>
     run(async () => {
       try {
-        await api.turnLockOff(entry.id, answer);
+        await api.turnOff(entry.id, answer);
       } catch (err) {
         // The attempt used up the words, so show new ones for the next.
         setChallenge(null);
@@ -162,84 +180,99 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
         throw err;
       }
       setChallenge(null);
-      setNotice("Lock turned off");
+      setNotice("Turned off");
       await onChanged();
     });
 
-  return (
-    <li className="card entry">
-      {renameDraft === null ? (
-        <div className="entry-header">
-          <span className="entry-name">{entry.name}</span>
-          <span className="muted">Updated {new Date(entry.updatedAt).toLocaleString()}</span>
-        </div>
-      ) : (
-        <form className="rename" onSubmit={saveRename}>
-          <input
-            aria-label="New name"
-            value={renameDraft}
-            onChange={(e) => setRenameDraft(e.target.value)}
-            required
-            pattern=".*\S.*"
-            title="The name cannot be blank."
-            maxLength={ENTRY_NAME_MAX_LENGTH}
-            autoComplete="off"
-            autoFocus
-          />
-          <button type="submit" disabled={busy}>
-            Save name
-          </button>
-          <button type="button" onClick={() => setRenameDraft(null)}>
-            Cancel
-          </button>
-        </form>
+  const lockType = entry.lock.type;
+  const weekly = entry.schedule.type === "weekly";
+  // Blue while blocked, amber while an entry that is on lets its text out.
+  const state = blocked ? "blocked" : on ? "open" : "off";
+  const pill = blocked
+    ? "Blocked"
+    : on
+      ? "Open"
+      : lockType === "until" && !entry.status.canTurnOn
+        ? "Lock ended"
+        : lockType === "none" && !weekly
+          ? "No lock"
+          : "Off";
+  const canTurnOffNow = on && !waiting && entry.status.canTurnOff;
+  const hasLockAction = canTurnOffNow || waiting || entry.status.canTurnOn;
+  // An entry with no lock and nothing scheduled has nothing to show while it is off.
+  const hasLockZone = on || weekly || lockType !== "none";
+
+  const lockForm = lockDraft === null ? null : (
+    <form className="lock-form" onSubmit={saveLock}>
+      <LockEditor draft={lockDraft} onChange={setLockDraft} timeZone={timeZone} />
+      {locked && (
+        <p className="hint">
+          While the entry is locked, the lock can only be tightened: {TIGHTENING[lockType]}.
+          {waiting && " Saving cancels the running wait."}
+        </p>
       )}
+      <div className="actions">
+        <span className="spacer" />
+        <button type="button" className="btn ghost" onClick={() => setLockDraft(null)}>
+          Cancel
+        </button>
+        <button type="submit" className="btn primary" disabled={busy}>
+          Save lock
+        </button>
+      </div>
+    </form>
+  );
 
-      <p className={`lock-status ${unlocked ? "is-unlocked" : "is-locked"}`}>
-        {describeLock(entry, timeZone)}
-      </p>
-
-      {view.kind === "shown" && <pre className="entry-text">{view.text}</pre>}
-
-      {view.kind === "editing" ? (
-        <form className="edit" onSubmit={saveEdit}>
-          <textarea
-            aria-label={`Text of ${entry.name}`}
-            value={view.draft}
-            onChange={(e) => setView({ kind: "editing", draft: e.target.value })}
-            required
-            maxLength={ENTRY_TEXT_MAX_LENGTH}
-            rows={Math.min(12, Math.max(3, view.draft.split("\n").length + 1))}
-            autoComplete="off"
-            spellCheck={false}
-            autoFocus
-          />
-          <div className="actions">
-            <button type="submit" disabled={busy}>
-              Save text
+  return (
+    <li className="card entry" data-state={state}>
+      <div className="entry-head">
+        {renameDraft === null ? (
+          <div className="entry-title">
+            <h3 className="entry-name">{entry.name}</h3>
+            <p className="meta">
+              {lockType !== "none" && (
+                <>
+                  <span className="tag">{LOCK_TYPE_LABELS[lockType]}</span>
+                  {" · "}
+                </>
+              )}
+              <time dateTime={entry.updatedAt} title={new Date(entry.updatedAt).toLocaleString()}>
+                Updated {formatAgo(entry.updatedAt, now)}
+              </time>
+            </p>
+          </div>
+        ) : (
+          <form className="rename" onSubmit={saveRename}>
+            <input
+              aria-label="New name"
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              required
+              pattern=".*\S.*"
+              title="The name cannot be blank."
+              maxLength={ENTRY_NAME_MAX_LENGTH}
+              autoComplete="off"
+              autoFocus
+            />
+            <button type="submit" className="btn primary" disabled={busy}>
+              Save name
             </button>
-            <button type="button" onClick={() => setView({ kind: "hidden" })}>
+            <button type="button" className="btn ghost" onClick={() => setRenameDraft(null)}>
               Cancel
             </button>
-          </div>
-        </form>
-      ) : (
-        <div className="actions">
-          {view.kind === "shown" ? (
-            <button type="button" onClick={() => setView({ kind: "hidden" })}>
-              Hide
-            </button>
-          ) : (
-            <button type="button" onClick={show} disabled={busy || !unlocked} title={lockedTitle}>
-              Show
-            </button>
-          )}
-          <button type="button" onClick={copy} disabled={busy || !unlocked} title={lockedTitle}>
-            Copy
-          </button>
-          <button type="button" onClick={startEdit} disabled={busy || !unlocked} title={lockedTitle}>
-            Edit
-          </button>
+          </form>
+        )}
+        {notice && (
+          <span role="status" className="notice">
+            <CheckIcon />
+            {notice}
+          </span>
+        )}
+        <span className="pill">
+          {blocked ? <LockIcon /> : <UnlockIcon />}
+          {pill}
+        </span>
+        <Menu label={`More actions for ${entry.name}`}>
           <button
             type="button"
             onClick={() => setRenameDraft(entry.name)}
@@ -250,19 +283,14 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
           <button
             type="button"
             className="danger"
-            onClick={remove}
-            disabled={busy || !unlocked}
-            title={lockedTitle}
+            onClick={() => setConfirmingDelete(true)}
+            disabled={busy || locked}
+            title={locked ? "The entry is locked." : undefined}
           >
-            Delete
+            {locked ? "Delete (locked)" : "Delete"}
           </button>
-          {notice && (
-            <span role="status" className="muted">
-              {notice}
-            </span>
-          )}
-        </div>
-      )}
+        </Menu>
+      </div>
 
       {challenge !== null ? (
         <ChallengeForm
@@ -272,60 +300,145 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
           onSubmit={(answer) => void submitAnswer(answer)}
           onCancel={() => setChallenge(null)}
         />
-      ) : lockDraft === null ? (
-        <div className="actions lock-actions">
-          {on && !waiting && (
-            <button
-              type="button"
-              onClick={() => void turnOff()}
-              disabled={busy || !entry.status.canTurnOff}
-              title={
-                entry.status.canTurnOff
-                  ? undefined
-                  : entry.lock.type === "until"
-                    ? "This lock turns off by itself when its date passes."
-                    : "The lock can only be turned off inside one of its windows."
-              }
-            >
-              Turn lock off
-            </button>
-          )}
-          {waiting && (
-            <button type="button" onClick={() => switchLock(api.turnLockOn)} disabled={busy}>
-              Cancel the wait
-            </button>
-          )}
-          {entry.status.canTurnOn && (
-            <button type="button" onClick={() => switchLock(api.turnLockOn)} disabled={busy}>
-              Turn lock on
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setLockDraft(draftFromLock(entry.lock, timeZone))}
-            disabled={busy}
-          >
-            {entry.lock.type === "none" ? "Add a lock" : "Change lock"}
-          </button>
-        </div>
       ) : (
-        <form className="card lock-form" onSubmit={saveLock}>
-          <LockEditor draft={lockDraft} onChange={setLockDraft} timeZone={timeZone} />
-          {!unlocked && (
-            <p className="muted">
-              While the entry is locked, the lock can only be tightened: {TIGHTENING[entry.lock.type]}.
-              {waiting && " Saving cancels the running wait."}
-            </p>
-          )}
-          <div className="actions">
-            <button type="submit" disabled={busy}>
-              Save lock
+        hasLockZone && (
+          <div className="lock-zone">
+            <ScheduleReadout entry={entry} timeZone={timeZone} now={now} />
+            <LockReadout entry={entry} timeZone={timeZone} now={now} />
+            {lockDraft === null && (
+              <div className="actions">
+                {canTurnOffNow && (
+                  <button type="button" className="btn" onClick={() => void turnOff()} disabled={busy}>
+                    Turn off
+                  </button>
+                )}
+                {waiting && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => switchOnOff(api.turnOn)}
+                    disabled={busy}
+                  >
+                    Cancel the wait
+                  </button>
+                )}
+                {entry.status.canTurnOn && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => switchOnOff(api.turnOn)}
+                    disabled={busy}
+                  >
+                    Turn on
+                  </button>
+                )}
+                {lockType !== "none" && (
+                  <button
+                    type="button"
+                    className={hasLockAction ? "btn ghost" : "btn"}
+                    onClick={() => setLockDraft(draftFromLock(entry.lock, timeZone))}
+                    disabled={busy}
+                  >
+                    Change lock
+                  </button>
+                )}
+                {lockType === "timeRange" && locked && (
+                  <span className="hint">The entry can only be turned off in its unlocked hours.</span>
+                )}
+              </div>
+            )}
+          </div>
+        )
+      )}
+
+      {/* The form to change a lock sits by the lock; a first lock is added below the text. */}
+      {lockType !== "none" && lockForm}
+
+      {!blocked &&
+        (view.kind === "editing" ? (
+          <form className="edit" onSubmit={saveEdit}>
+            <textarea
+              aria-label={`Text of ${entry.name}`}
+              value={view.draft}
+              onChange={(e) => setView({ kind: "editing", draft: e.target.value })}
+              required
+              maxLength={ENTRY_TEXT_MAX_LENGTH}
+              rows={Math.min(12, Math.max(3, view.draft.split("\n").length + 1))}
+              autoComplete="off"
+              spellCheck={false}
+              autoFocus
+            />
+            <div className="actions">
+              <span className="spacer" />
+              <button type="button" className="btn ghost" onClick={() => setView({ kind: "hidden" })}>
+                Cancel
+              </button>
+              <button type="submit" className="btn primary" disabled={busy}>
+                Save text
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div className="secret">
+            {view.kind === "shown" ? (
+              <pre className="entry-text">{view.text}</pre>
+            ) : (
+              // A fixed run of dots, so it says nothing about the text.
+              <pre className="entry-text is-hidden" aria-hidden="true">
+                ••••••••••••
+              </pre>
+            )}
+            {view.kind === "shown" ? (
+              <button type="button" className="btn" onClick={() => setView({ kind: "hidden" })}>
+                Hide
+              </button>
+            ) : (
+              <button type="button" className="btn" onClick={show} disabled={busy}>
+                Show
+              </button>
+            )}
+            <button type="button" className="btn" onClick={copy} disabled={busy}>
+              Copy
             </button>
-            <button type="button" onClick={() => setLockDraft(null)}>
-              Cancel
+            <button type="button" className="btn ghost" onClick={startEdit} disabled={busy}>
+              Edit
             </button>
           </div>
-        </form>
+        ))}
+
+      {lockType === "none" &&
+        (lockForm ?? (
+          <div className="actions">
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={() => setLockDraft(draftFromLock(entry.lock, timeZone))}
+              disabled={busy}
+            >
+              <PlusIcon />
+              Add a lock
+            </button>
+          </div>
+        ))}
+
+      {confirmingDelete && (
+        <div className="confirm" role="group" aria-label={`Delete ${entry.name}`}>
+          <p>Delete “{entry.name}”? Its text cannot be recovered.</p>
+          <div className="actions">
+            <span className="spacer" />
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={() => setConfirmingDelete(false)}
+              autoFocus
+            >
+              Cancel
+            </button>
+            <button type="button" className="btn danger" onClick={remove} disabled={busy}>
+              Delete entry
+            </button>
+          </div>
+        </div>
       )}
 
       {error && (
@@ -337,28 +450,100 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
   );
 }
 
-/** One line on the lock: whether it is on, and what changes next. */
-function describeLock({ lock, status }: EntrySummary, timeZone: string): string {
-  const when = status.changesAt && formatTime(status.changesAt, timeZone);
+interface ReadoutProps {
+  entry: EntrySummary;
+  timeZone: string;
+  now: number;
+}
+
+/** A countdown to `at`, the time a state next changes by itself. */
+function countdownTo(at: string | undefined, label: string, timeZone: string, now: number) {
+  return (
+    at !== undefined && (
+      <div className="readout">
+        <span className="label">{label}</span>
+        <Countdown to={Date.parse(at)} />
+        <span className="at">{formatWhen(at, timeZone, now)}</span>
+      </div>
+    )
+  );
+}
+
+const statement = (text: string) => <p className="statement">{text}</p>;
+
+/** What an entry that is off, with settings still in place, says about itself. */
+const OFF = "The entry is off. Turn it back on to block and lock it.";
+
+/** A weekly schedule at a glance: its blocks, and when the text is next blocked or let out. */
+function ScheduleReadout({ entry: { schedule, status }, timeZone, now }: ReadoutProps) {
+  if (schedule.type !== "weekly") return null;
+  return (
+    <>
+      {status.on &&
+        (countdownTo(
+          status.blockChangesAt,
+          status.blocked ? "This block ends in" : "The next block starts in",
+          timeZone,
+          now,
+        ) ||
+          statement(status.blocked ? "Blocked" : "No block starts soon"))}
+      <WeekStrip ranges={schedule.blocks} label="Blocked" timeZone={timeZone} now={now} />
+    </>
+  );
+}
+
+/** The lock at a glance: what it is waiting for, and how long that takes. */
+function LockReadout({ entry: { lock, status }, timeZone, now }: ReadoutProps) {
+  const at = status.lockChangesAt;
+  const countdown = (label: string) => countdownTo(at, label, timeZone, now);
+
   switch (lock.type) {
     case "none":
-      return "No lock";
-    case "schedule":
-      if (!status.on) return "Schedule lock is off. Turn it back on to lock the entry.";
-      if (status.unlocked) return when ? `Unlocked: this window closes ${when}` : "Unlocked";
-      return when ? `Locked: the next window opens ${when}` : "Locked: no window opens soon";
+      return status.on ? statement("No lock: the entry can be turned off at any time.") : null;
+    case "timeRange":
+      return (
+        <>
+          {!status.on
+            ? statement(OFF)
+            : countdown(status.locked ? "Unlocks in" : "Locks again in") ||
+              statement(status.locked ? "Locked: no unlocked hours soon" : "Unlocked")}
+          <WeekStrip
+            ranges={[lock]}
+            label={lock.mode === "unlock" ? "Unlocked" : "Locked"}
+            timeZone={timeZone}
+            now={now}
+          />
+        </>
+      );
     case "until":
-      return status.on
-        ? `Locked until ${when}`
-        : `Unlocked: the lock ended ${formatTime(lock.until, timeZone)}`;
+      if (status.on) {
+        return (
+          <>
+            {countdown("Turns off in")}
+            <p className="hint">The entry turns off by itself then. It cannot be turned off early.</p>
+          </>
+        );
+      }
+      return statement(
+        status.canTurnOn ? OFF : `The lock ended ${formatTime(lock.until, timeZone)}.`,
+      );
     case "randomText":
-      if (!status.on) return "Random text lock is off. Turn it back on to lock the entry.";
-      return `Locked: typing ${lock.words} random ${lock.words === 1 ? "word" : "words"} turns the lock off`;
+      return statement(
+        status.on
+          ? `Typing ${lock.words} random ${lock.words === 1 ? "word" : "words"} turns the entry off.`
+          : OFF,
+      );
     case "delay":
-      if (!status.on) return "Delay lock is off. Turn it back on to lock the entry.";
-      return when
-        ? `Locked: the wait ends ${when}, then the lock turns off`
-        : `Locked: turning the lock off takes a wait of ${formatMinutes(lock.minutes)}`;
+      if (!status.on) return statement(OFF);
+      return at !== undefined ? (
+        <>
+          {countdown("The wait ends in")}
+          <WaitBar endsAt={Date.parse(at)} minutes={lock.minutes} />
+          <p className="hint">When the wait ends, the entry turns off.</p>
+        </>
+      ) : (
+        statement(`Turning the entry off takes a wait of ${formatMinutes(lock.minutes)}.`)
+      );
   }
 }
 

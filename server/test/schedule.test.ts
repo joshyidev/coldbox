@@ -1,29 +1,37 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { ScheduleWindow, Weekday } from "@coldbox/shared";
-import { compileSchedule, isWithin, scheduleAt } from "../src/schedule.ts";
+import type { TimeRange, Weekday } from "@coldbox/shared";
+import {
+  ALL_WEEK,
+  compileRanges,
+  complement,
+  hoursAt,
+  isWithin,
+  toRanges,
+} from "../src/schedule.ts";
 
 const NY = "America/New_York";
 const SUN = 0, MON = 1, TUE = 2, WED = 3, SAT = 6;
 const EVERY_DAY: Weekday[] = [0, 1, 2, 3, 4, 5, 6];
 
-function win(days: Weekday[], start: string, end: string): ScheduleWindow {
+/** A time range, which these tests call a window. */
+function win(days: Weekday[], start: string, end: string): TimeRange {
   return { days, start, end };
 }
 
 /**
- * Checks the schedule at each time in `checks`: whether it is inside a
- * window, and when that next changes. Times carry their UTC offset, so the
- * expected instants do not depend on the code under test.
+ * Checks the windows at each time in `checks`: whether it is inside one, and
+ * when that next changes. Times carry their UTC offset, so the expected
+ * instants do not depend on the code under test.
  */
 function assertSchedule(
-  windows: ScheduleWindow[],
+  windows: TimeRange[],
   checks: [at: string, inside: boolean, changesAt: string | undefined][],
   timeZone = NY,
 ): void {
-  const schedule = compileSchedule(windows);
+  const hours = compileRanges(windows);
   for (const [at, inside, changesAt] of checks) {
-    const state = scheduleAt(schedule, Date.parse(at), timeZone);
+    const state = hoursAt(hours, Date.parse(at), timeZone);
     assert.deepEqual(
       { inside: state.inside, changesAt: state.changesAt && new Date(state.changesAt).toISOString() },
       { inside, changesAt: changesAt && new Date(changesAt).toISOString() },
@@ -153,9 +161,9 @@ test("reads windows in the configured time zone", () => {
   assertSchedule(windows, [["2026-12-01T15:00Z", true, "2026-12-01T17:00Z"]], "UTC");
 });
 
-test("a schedule is within another when it is never open while the other is closed", () => {
-  const current = compileSchedule([win([MON, TUE], "09:00", "17:00"), win([SAT], "22:00", "02:00")]);
-  const within = (windows: ScheduleWindow[]) => isWithin(compileSchedule(windows), current);
+test("hours are within others when they hold no moment the others lack", () => {
+  const current = compileRanges([win([MON, TUE], "09:00", "17:00"), win([SAT], "22:00", "02:00")]);
+  const within = (windows: TimeRange[]) => isWithin(compileRanges(windows), current);
 
   assert.equal(within([win([MON, TUE], "09:00", "17:00"), win([SAT], "22:00", "02:00")]), true, "same");
   assert.equal(within([win([MON, TUE], "09:00", "17:00")]), true, "a window removed");
@@ -170,10 +178,74 @@ test("a schedule is within another when it is never open while the other is clos
   assert.equal(within([win([SAT], "22:00", "02:01")]), false, "overnight lengthened");
   assert.equal(
     isWithin(
-      compileSchedule([win([MON], "10:00", "16:00")]),
-      compileSchedule([win([MON], "09:00", "12:00"), win([MON], "12:00", "17:00")]),
+      compileRanges([win([MON], "10:00", "16:00")]),
+      compileRanges([win([MON], "09:00", "12:00"), win([MON], "12:00", "17:00")]),
     ),
     true,
     "inside two windows that touch",
   );
+  assert.equal(within([]), true, "no hours at all");
+  assert.equal(isWithin(current, ALL_WEEK), true, "anything is within the whole week");
+  assert.equal(isWithin(ALL_WEEK, current), false);
+  assert.equal(isWithin(ALL_WEEK, compileRanges([win(EVERY_DAY, "06:00", "06:00")])), true);
+});
+
+test("the complement holds exactly the hours the others do not", () => {
+  const windows = [win([MON], "09:00", "17:00"), win([SAT], "22:00", "02:00")];
+  // Open and closed swap, and change at the same moments.
+  const checks: [string, boolean, string][] = [
+    ["2026-11-30T08:00-05:00", false, "2026-11-30T09:00-05:00"],
+    ["2026-11-30T09:00-05:00", true, "2026-11-30T17:00-05:00"],
+    ["2026-11-30T17:00-05:00", false, "2026-12-05T22:00-05:00"],
+    ["2026-12-05T23:00-05:00", true, "2026-12-06T02:00-05:00"],
+    ["2026-12-06T01:00-05:00", true, "2026-12-06T02:00-05:00"],
+    ["2026-12-06T02:00-05:00", false, "2026-12-07T09:00-05:00"],
+  ];
+  const hours = compileRanges(windows);
+  const rest = complement(hours);
+  for (const [at, inside, changesAt] of checks) {
+    const t = Date.parse(at);
+    assert.deepEqual(hoursAt(hours, t, NY), { inside, changesAt: Date.parse(changesAt) }, at);
+    assert.deepEqual(hoursAt(rest, t, NY), { inside: !inside, changesAt: Date.parse(changesAt) }, at);
+  }
+  assert.deepEqual(complement(rest), hours);
+
+  // Nothing is left of the whole week, and the whole week of nothing.
+  assert.deepEqual(complement(ALL_WEEK), compileRanges([]));
+  assert.deepEqual(complement(compileRanges([])), ALL_WEEK);
+  assert.deepEqual(hoursAt(ALL_WEEK, Date.parse("2026-12-01T12:00-05:00"), NY), {
+    inside: true,
+    changesAt: undefined,
+  });
+});
+
+test("hours turn back into time ranges that each stay within a day", () => {
+  // Tuesday evening, and Saturday night into Sunday morning.
+  const windows = [win([TUE], "20:00", "22:00"), win([SAT], "22:00", "02:00")];
+  assert.deepEqual(toRanges(compileRanges(windows)), [
+    win([SUN], "00:00", "02:00"),
+    win([TUE], "20:00", "22:00"),
+    win([SAT], "22:00", "00:00"),
+  ]);
+  // Days with the same times share a range; a whole day runs 00:00 to 00:00.
+  assert.deepEqual(toRanges(complement(compileRanges([win([TUE], "20:00", "22:00")]))), [
+    win([0, 1, 3, 4, 5, 6], "00:00", "00:00"),
+    win([TUE], "00:00", "20:00"),
+    win([TUE], "22:00", "00:00"),
+  ]);
+  assert.deepEqual(toRanges(ALL_WEEK), [win(EVERY_DAY, "00:00", "00:00")]);
+  assert.deepEqual(toRanges(compileRanges([])), []);
+
+  // Whatever the hours, the ranges compile back to them.
+  const cases = [
+    windows,
+    [win(EVERY_DAY, "09:00", "17:00"), win([MON, WED], "23:30", "00:15")],
+    [win([SAT], "12:00", "12:00")],
+    [win(EVERY_DAY, "00:01", "00:00")],
+  ];
+  for (const ranges of cases) {
+    for (const hours of [compileRanges(ranges), complement(compileRanges(ranges))]) {
+      assert.deepEqual(compileRanges(toRanges(hours)), hours, JSON.stringify(ranges));
+    }
+  }
 });

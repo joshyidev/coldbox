@@ -1,12 +1,13 @@
-// Schedule windows on the wall clock of a time zone.
+// Hours of the week on the wall clock of a time zone. A weekly schedule's
+// blocks and a time range lock's range are both read this way.
 //
-// A schedule is compiled into intervals of a week that starts on Sunday at
-// 00:00. Whether an instant is inside a window depends only on its wall-clock
-// time, so the result follows daylight-saving changes: a window that falls in
-// the hour skipped in spring does not open that day, and one in the hour
-// repeated in autumn opens twice.
+// Time ranges are compiled into intervals of a week that starts on Sunday at
+// 00:00. Whether an instant is inside a range depends only on its wall-clock
+// time, so the result follows daylight-saving changes: a range that falls in
+// the hour skipped in spring does not happen that day, and one in the hour
+// repeated in autumn happens twice.
 
-import { timeZoneOffset, type ScheduleWindow } from "@coldbox/shared";
+import { timeZoneOffset, type TimeRange, type Weekday } from "@coldbox/shared";
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -14,31 +15,34 @@ const WEEK = 7 * DAY;
 /** Wall-clock milliseconds count from 1970-01-01, which was a Thursday. */
 const EPOCH_WEEKDAY = 4;
 
-/** How far ahead to look for a window before concluding there is none. */
+/** How far ahead to look for a change before concluding there is none. */
 export const SEARCH_LIMIT_MS = 6 * 7 * DAY;
 
-/** A schedule as sorted, merged, half-open intervals of milliseconds into the week. */
-export interface WeeklySchedule {
+/** Hours of the week as sorted, merged, half-open intervals of milliseconds into it. */
+export interface WeekHours {
   /** Within [0, WEEK]; one that runs past Saturday midnight is split in two. */
   intervals: (readonly [start: number, end: number])[];
-  /** Positions in [0, WEEK) where being inside a window starts or stops. */
+  /** Positions in [0, WEEK) where being inside the hours starts or stops. */
   boundaries: number[];
 }
+
+/** Every hour of the week. */
+export const ALL_WEEK: WeekHours = weekHours([[0, WEEK]]);
 
 /** Minutes after midnight for an "HH:MM" time that has already been validated. */
 export function clockMinutes(time: string): number {
   return Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
 }
 
-export function compileSchedule(windows: readonly ScheduleWindow[]): WeeklySchedule {
+export function compileRanges(ranges: readonly TimeRange[]): WeekHours {
   const pieces: [number, number][] = [];
-  for (const window of windows) {
-    const start = clockMinutes(window.start) * MINUTE;
-    const end = clockMinutes(window.end) * MINUTE;
+  for (const range of ranges) {
+    const start = clockMinutes(range.start) * MINUTE;
+    const end = clockMinutes(range.end) * MINUTE;
     // Ending at or before the start means running past midnight; equal
     // times mean a full day.
     const length = end > start ? end - start : end - start + DAY;
-    for (const day of window.days) {
+    for (const day of range.days) {
       const from = day * DAY + start;
       const to = from + length;
       if (to <= WEEK) pieces.push([from, to]);
@@ -53,7 +57,11 @@ export function compileSchedule(windows: readonly ScheduleWindow[]): WeeklySched
     if (last && from <= last[1]) last[1] = Math.max(last[1], to);
     else intervals.push([from, to]);
   }
+  return weekHours(intervals);
+}
 
+/** `intervals`, already sorted and merged, with the boundaries between them. */
+function weekHours(intervals: (readonly [number, number])[]): WeekHours {
   const boundaries = new Set<number>();
   for (const [from, to] of intervals) {
     boundaries.add(from);
@@ -65,31 +73,71 @@ export function compileSchedule(windows: readonly ScheduleWindow[]): WeeklySched
   return { intervals, boundaries: [...boundaries].sort((a, b) => a - b) };
 }
 
-/** Whether every moment `inner` is open, `outer` is open too. */
-export function isWithin(inner: WeeklySchedule, outer: WeeklySchedule): boolean {
+/** Every hour of the week that is not in `hours`. */
+export function complement(hours: WeekHours): WeekHours {
+  const gaps: [number, number][] = [];
+  let from = 0;
+  for (const [start, end] of hours.intervals) {
+    if (start > from) gaps.push([from, start]);
+    from = end;
+  }
+  if (from < WEEK) gaps.push([from, WEEK]);
+  return weekHours(gaps);
+}
+
+/** Whether `outer` holds every moment that `inner` does. */
+export function isWithin(inner: WeekHours, outer: WeekHours): boolean {
   return inner.intervals.every(([from, to]) =>
     outer.intervals.some(([outerFrom, outerTo]) => outerFrom <= from && to <= outerTo),
   );
 }
 
-export interface ScheduleState {
+/**
+ * `hours` as time ranges, each within one day. Days with the same times
+ * share a range. The hours must fall on whole minutes, as compiled ranges do.
+ */
+export function toRanges(hours: WeekHours): TimeRange[] {
+  const daysByTimes = new Map<string, Weekday[]>();
+  for (const [from, to] of hours.intervals) {
+    for (let day = Math.floor(from / DAY); day * DAY < to; day++) {
+      const start = Math.max(from, day * DAY) - day * DAY;
+      // Up to midnight is written as ending at 00:00, which is at or before
+      // any start, so it reads back as the end of the same day.
+      const end = (Math.min(to, (day + 1) * DAY) - day * DAY) % DAY;
+      const times = `${clockTime(start)}-${clockTime(end)}`;
+      const days = daysByTimes.get(times);
+      if (days) days.push(day as Weekday);
+      else daysByTimes.set(times, [day as Weekday]);
+    }
+  }
+  return [...daysByTimes].map(([times, days]) => ({
+    days,
+    start: times.slice(0, 5),
+    end: times.slice(6),
+  }));
+}
+
+/** "HH:MM" for a whole number of minutes after midnight, given in milliseconds. */
+function clockTime(ms: number): string {
+  const minutes = ms / MINUTE;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
+}
+
+export interface HoursState {
   inside: boolean;
   /**
-   * When `inside` next changes: the end of the current window, or the start
+   * When `inside` next changes: the end of the current stretch, or the start
    * of the next one. Undefined if that is more than SEARCH_LIMIT_MS away, or
-   * never (windows cover the whole week).
+   * never (the hours cover the whole week, or none of it).
    */
   changesAt: number | undefined;
 }
 
-/** Whether instant `now` is inside a window, and when that next changes. */
-export function scheduleAt(
-  schedule: WeeklySchedule,
-  now: number,
-  timeZone: string,
-): ScheduleState {
-  const inside = isInsideAtWallTime(schedule, now + timeZoneOffset(now, timeZone));
-  return { inside, changesAt: nextChange(schedule, now, timeZone, inside) };
+/** Whether instant `now` is inside `hours`, and when that next changes. */
+export function hoursAt(hours: WeekHours, now: number, timeZone: string): HoursState {
+  const inside = isInsideAtWallTime(hours, now + timeZoneOffset(now, timeZone));
+  return { inside, changesAt: nextChange(hours, now, timeZone, inside) };
 }
 
 function positionInWeek(wallTime: number): number {
@@ -97,9 +145,9 @@ function positionInWeek(wallTime: number): number {
   return ((shifted % WEEK) + WEEK) % WEEK;
 }
 
-function isInsideAtWallTime(schedule: WeeklySchedule, wallTime: number): boolean {
+function isInsideAtWallTime(hours: WeekHours, wallTime: number): boolean {
   const position = positionInWeek(wallTime);
-  return schedule.intervals.some(([from, to]) => from <= position && position < to);
+  return hours.intervals.some(([from, to]) => from <= position && position < to);
 }
 
 /** The first wall time strictly after `wallTime` that is a boundary. */
@@ -114,24 +162,24 @@ function nextBoundary(boundaries: readonly number[], wallTime: number): number {
  * Walks forward from `now` one stretch of constant UTC offset at a time.
  * Within a stretch the wall clock runs evenly, so `inside` changes exactly at
  * the next boundary. At an offset change the wall clock jumps, which can
- * itself move an instant into or out of a window.
+ * itself move an instant into or out of the hours.
  */
 function nextChange(
-  schedule: WeeklySchedule,
+  hours: WeekHours,
   now: number,
   timeZone: string,
   inside: boolean,
 ): number | undefined {
-  if (schedule.boundaries.length === 0) return undefined;
+  if (hours.boundaries.length === 0) return undefined;
   const limit = now + SEARCH_LIMIT_MS;
   let t = now;
   let offset = timeZoneOffset(t, timeZone);
   for (;;) {
-    const atBoundary = nextBoundary(schedule.boundaries, t + offset) - offset;
+    const atBoundary = nextBoundary(hours.boundaries, t + offset) - offset;
     const shift = nextOffsetChange(t, offset, Math.min(atBoundary, limit), timeZone);
     if (shift === undefined) return atBoundary <= limit ? atBoundary : undefined;
     offset = timeZoneOffset(shift, timeZone);
-    if (isInsideAtWallTime(schedule, shift + offset) !== inside) return shift;
+    if (isInsideAtWallTime(hours, shift + offset) !== inside) return shift;
     t = shift;
   }
 }

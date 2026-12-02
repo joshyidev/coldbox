@@ -1,123 +1,255 @@
+/*
+ * Colour carries one meaning on this page: the state of a lock. Blue (--ice)
+ * is locked, amber (--warm) is a lock that is on but lets the entry out for
+ * now, and everything else stays neutral. Fonts are the system's own, so the
+ * page fetches nothing.
+ */
 :root {
   color-scheme: light dark;
-  font-family: system-ui, sans-serif;
+
+  --bg: #f2f4f7;
+  --surface: #fff;
+  --inset: #f0f3f6;
+  --line: #e1e6ec;
+  --line-strong: #cbd3dc;
+  --ink: #10171f;
+  --ink-2: #465362;
+  --ink-3: #6a7684;
+  --ice: #1f5fbf;
+  --ice-bg: #e9f1fd;
+  --ice-line: #c5d9f7;
+  --warm: #8f5400;
+  --warm-fill: #c77700;
+  --warm-bg: #fff4df;
+  --warm-line: #f0d8a4;
+  --danger: #c0282b;
+  --danger-bg: #fdeceb;
+  --danger-line: #f3c2c0;
+  --shadow: 0 1px 2px rgb(16 23 31 / 0.05);
+  --shadow-raised: 0 8px 24px rgb(16 23 31 / 0.14);
+
+  --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+
+  font-family: var(--sans);
   line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b1015;
+    --surface: #121920;
+    --inset: #0e141a;
+    --line: #212b35;
+    --line-strong: #303c48;
+    --ink: #e7ecf1;
+    --ink-2: #a7b2be;
+    --ink-3: #7f8b98;
+    --ice: #86bcff;
+    --ice-bg: #12243a;
+    --ice-line: #1f3d63;
+    --warm: #f1b860;
+    --warm-fill: #f1b860;
+    --warm-bg: #2b2110;
+    --warm-line: #4d3a17;
+    --danger: #ff8078;
+    --danger-bg: #321616;
+    --danger-line: #5c2623;
+    --shadow: none;
+    --shadow-raised: 0 8px 24px rgb(0 0 0 / 0.5);
+  }
+}
+
+* {
+  box-sizing: border-box;
 }
 
 body {
   margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 0.9375rem;
 }
 
 main {
   max-width: 44rem;
   margin: 0 auto;
-  padding: 2rem 1rem 4rem;
+  padding: 1.75rem 1rem 5rem;
 }
 
-h1 {
-  margin: 0 0 1.5rem;
-}
-
-h2 {
-  font-size: 1.1rem;
-  margin: 0 0 0.75rem;
-}
-
-.card {
-  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
-  border-radius: 8px;
-  padding: 1rem;
-}
-
-.new-entry {
-  display: grid;
-  gap: 0.75rem;
-  margin-bottom: 2rem;
-}
-
-.new-entry h2 {
+h1,
+h2,
+h3,
+p {
   margin: 0;
 }
 
-label {
-  display: grid;
-  gap: 0.25rem;
+:focus-visible {
+  outline: 2px solid var(--ice);
+  outline-offset: 2px;
 }
 
-label > span {
-  font-weight: 600;
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
+.icon {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+}
+
+/* Page header */
+
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-height: 2rem;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font: 600 1.0625rem / 1 var(--mono);
+  letter-spacing: -0.02em;
+}
+
+.brand .icon {
+  width: 1.375rem;
+  height: 1.375rem;
+}
+
+.summary {
+  margin: 0.5rem 0 1.25rem;
+  font-size: 0.8125rem;
+  color: var(--ink-2);
+}
+
+/* Controls */
+
+button,
 input,
 textarea,
-button {
+select {
   font: inherit;
+  color: inherit;
 }
 
-input,
-textarea {
-  padding: 0.4rem 0.5rem;
-}
-
-textarea,
-.entry-text {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-
-button {
-  padding: 0.3rem 0.8rem;
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  height: 2rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 0.875rem;
+  font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
+  transition:
+    background-color 0.12s,
+    opacity 0.12s;
 }
 
-button:disabled {
+.btn:hover:enabled {
+  background: var(--inset);
+}
+
+.btn:disabled {
+  opacity: 0.5;
   cursor: default;
 }
 
-.entries {
-  list-style: none;
-  padding: 0;
+.btn.primary {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--surface);
+}
+
+.btn.danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: var(--surface);
+}
+
+.btn.primary:hover:enabled,
+.btn.danger:hover:enabled {
+  opacity: 0.86;
+}
+
+.btn.ghost {
+  border-color: transparent;
+  background: none;
+  color: var(--ink-2);
+}
+
+.btn.ghost:hover:enabled {
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  color: var(--ink);
+}
+
+input:not([type="checkbox"], [type="radio"]),
+textarea,
+select {
+  min-height: 2.25rem;
+  padding: 0.375rem 0.625rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+/* The system's own select does not match the other fields, so it is drawn
+   here; the arrow's grey reads on a light and a dark field alike. */
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 1.875rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%237b8794' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.5rem center;
+  background-size: 1rem;
+}
+
+textarea {
+  width: 100%;
+  font: 0.875rem / 1.55 var(--mono);
+  resize: vertical;
+}
+
+fieldset {
+  min-width: 0;
   margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.field {
   display: grid;
-  gap: 0.75rem;
+  gap: 0.3125rem;
 }
 
-.entry-header {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 0.25rem 1rem;
-  margin-bottom: 0.75rem;
-}
-
-.entry-name {
+.field > span,
+legend {
+  padding: 0;
+  font-size: 0.8125rem;
   font-weight: 600;
-  overflow-wrap: anywhere;
+  color: var(--ink-2);
 }
 
-.rename {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  margin-bottom: 0.75rem;
-}
-
-.rename input {
-  flex: 1 1 12rem;
-}
-
-.edit {
-  display: grid;
-  gap: 0.75rem;
-}
-
-.entry-text {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  margin: 0 0 0.75rem;
-  padding: 0.75rem;
-  border-radius: 6px;
-  background: color-mix(in srgb, currentColor 6%, transparent);
+.field > input,
+.field > select {
+  width: 100%;
 }
 
 .actions {
@@ -127,123 +259,564 @@ button:disabled {
   gap: 0.5rem;
 }
 
-.muted {
-  opacity: 0.7;
-  font-size: 0.875rem;
+.spacer {
+  flex: 1;
+}
+
+.muted,
+.hint {
+  font-size: 0.8125rem;
+  color: var(--ink-2);
 }
 
 .error {
-  color: #d32f2f;
-  margin: 0.75rem 0 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--danger-line);
+  border-radius: 10px;
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-size: 0.875rem;
 }
 
-.danger {
-  color: #d32f2f;
+.card {
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
 }
 
-.lock-status {
-  margin: 0 0 0.75rem;
+/* New entry */
+
+.new-entry {
+  display: grid;
+  gap: 0.875rem;
+  margin-bottom: 1rem;
+}
+
+.new-entry h2 {
+  font-size: 1rem;
+}
+
+/* Entries */
+
+.entries {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.entry {
+  display: grid;
+  gap: 0.75rem;
+  --state: var(--ink-2);
+  --state-bg: var(--inset);
+  --state-line: var(--line);
+  /* For the filled part of a week strip or a bar. */
+  --state-fill: var(--state);
+  --week: var(--state-fill);
+}
+
+.entry[data-state="blocked"] {
+  --state: var(--ice);
+  --state-bg: var(--ice-bg);
+  --state-line: var(--ice-line);
+}
+
+.entry[data-state="open"] {
+  --state: var(--warm);
+  --state-fill: var(--warm-fill);
+  --state-bg: var(--warm-bg);
+  --state-line: var(--warm-line);
+}
+
+.entry-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.entry-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.entry-name {
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.meta {
+  margin-top: 0.1875rem;
+  font-size: 0.8125rem;
+  color: var(--ink-3);
+}
+
+.tag {
+  font: 500 0.6875rem / 1 var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+
+.rename {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.rename input {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  height: 1.625rem;
+  font-size: 0.8125rem;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  height: 1.625rem;
+  padding: 0 0.625rem 0 0.5rem;
+  border: 1px solid var(--state-line);
+  border-radius: 999px;
+  background: var(--state-bg);
+  color: var(--state);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    background-color 0.3s,
+    border-color 0.3s,
+    color 0.3s;
+}
+
+.pill .icon {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.menu {
+  position: relative;
+}
+
+.menu summary {
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.625rem;
+  border-radius: 8px;
+  color: var(--ink-3);
+  cursor: pointer;
+  list-style: none;
+}
+
+.menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.menu summary:hover,
+.menu[open] summary {
+  background: var(--inset);
+  color: var(--ink);
+}
+
+.menu-items {
+  position: absolute;
+  top: 1.875rem;
+  right: 0;
+  z-index: 1;
+  display: grid;
+  min-width: 10rem;
+  padding: 0.25rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow-raised);
+}
+
+.menu-items button {
+  padding: 0.375rem 0.625rem;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font-size: 0.875rem;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.menu-items button:hover:enabled {
+  background: var(--inset);
+}
+
+.menu-items .danger {
+  color: var(--danger);
+}
+
+.menu-items button:disabled {
+  color: var(--ink-3);
+  cursor: default;
+}
+
+/* The lock: its state, what it is waiting for, and what can be done to it. */
+
+.lock-zone {
+  display: grid;
+  gap: 0.625rem;
+  padding: 0.75rem 0.875rem;
+  border: 1px solid var(--state-line);
+  border-radius: 10px;
+  background: var(--state-bg);
+  transition:
+    background-color 0.3s,
+    border-color 0.3s;
+}
+
+.readout {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: end;
+  column-gap: 0.75rem;
+}
+
+.label {
+  grid-column: 1 / -1;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--state);
+}
+
+.count {
+  font: 600 1.4375rem / 1.25 var(--mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+}
+
+.at {
+  padding-bottom: 0.1875rem;
+  font-size: 0.8125rem;
+  color: var(--ink-2);
+}
+
+.statement {
+  font-weight: 500;
+}
+
+/* Time ranges as a week of day tracks. */
+.week {
+  display: flex;
+  gap: 0.25rem;
+}
+
+.week-day {
+  flex: 1;
+  display: grid;
+  gap: 0.3125rem;
+  justify-items: center;
+  font: 500 0.625rem / 1 var(--mono);
+  color: var(--ink-3);
+}
+
+.week-day.is-today {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.week-track,
+.bar {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--week) 16%, transparent);
+}
+
+.week-track i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 3px;
+  border-radius: 3px;
+  background: var(--week);
+}
+
+/* The mark for now. */
+.week-track b {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--ink);
+}
+
+.bar {
+  overflow: hidden;
+}
+
+.bar i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--state-fill);
+  transition: width 1s linear;
+}
+
+/* The text: masked until shown. */
+
+.secret {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.375rem;
+  padding: 0.375rem 0.375rem 0.375rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--inset);
+}
+
+.entry-text {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0.3125rem 0;
+  font: 0.875rem / 1.55 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.entry-text.is-hidden {
+  color: var(--ink-3);
+  letter-spacing: 0.14em;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.edit,
+.lock-form,
+.challenge,
+.confirm {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.lock-form,
+.challenge,
+.confirm {
+  padding: 0.875rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.confirm {
+  border-color: var(--danger-line);
+  background: var(--danger-bg);
+}
+
+/* Lock editor */
+
+.lock-editor,
+.lock-settings {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.lock-editor legend {
+  margin-bottom: 0.375rem;
+}
+
+.lock-types {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 0.5rem;
+}
+
+.lock-type {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: 0.125rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+}
+
+/* The radio or checkbox covers its label and takes the clicks; the label
+   draws its state. */
+.lock-type input,
+.day input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.lock-type:has(:checked) {
+  border-color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+
+.lock-type:has(:focus-visible),
+.day :focus-visible + span {
+  outline: 2px solid var(--ice);
+  outline-offset: 2px;
+}
+
+.lock-type b {
   font-size: 0.875rem;
   font-weight: 600;
 }
 
-.lock-status.is-locked {
-  color: #b26a00;
+.lock-type small {
+  font-size: 0.78125rem;
+  line-height: 1.35;
+  color: var(--ink-2);
 }
 
-.lock-status.is-unlocked {
-  color: #2e7d32;
-}
-
-.lock-actions {
-  margin-top: 0.5rem;
-}
-
-.lock-editor {
-  display: grid;
-  gap: 0.75rem;
-}
-
-.lock-editor p {
-  margin: 0;
-}
-
-.lock-editor select {
-  font: inherit;
-  padding: 0.3rem 0.4rem;
-  justify-self: start;
-}
-
-.lock-form {
-  display: grid;
-  gap: 0.75rem;
-  margin-top: 0.75rem;
-}
-
-.lock-form p {
-  margin: 0;
-}
-
-.window {
-  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
-  border-radius: 6px;
-  padding: 0.5rem 0.75rem 0.75rem;
-  margin: 0;
-  display: grid;
-  gap: 0.5rem;
+.lock-settings {
+  padding: 0.875rem;
+  border-radius: 10px;
+  background: var(--inset);
+  /* The preview matches the chosen days above it, not a lock's state. */
+  --week: var(--ink);
 }
 
 .days {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.25rem 0.75rem;
+  gap: 0.375rem;
 }
 
-label.day {
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
+.day {
+  position: relative;
 }
 
-label.day > span {
-  font-weight: normal;
+.day span {
+  display: grid;
+  place-items: center;
+  min-width: 2.875rem;
+  height: 2rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+
+.day :checked + span {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--surface);
 }
 
 .times {
   display: flex;
   flex-wrap: wrap;
   align-items: end;
-  gap: 0.5rem 1rem;
+  gap: 0.625rem;
 }
 
-input.number {
-  width: 7rem;
+.times .field {
+  flex: 0 0 8.5rem;
 }
 
-.challenge {
-  display: grid;
-  gap: 0.75rem;
-  margin-top: 0.75rem;
+.times .field.wide {
+  flex-basis: 15rem;
 }
 
-.challenge p {
-  margin: 0;
+/* Centred on the fields beside it, which are a little taller. */
+.times .btn {
+  margin-bottom: 0.125rem;
 }
+
+/* Typing challenge */
 
 .challenge-words {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 1.05rem;
-  line-height: 1.6;
-  padding: 0.75rem;
-  border-radius: 6px;
-  background: color-mix(in srgb, currentColor 6%, transparent);
-  overflow-wrap: anywhere;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font: 0.9375rem / 1 var(--mono);
   /* The words are to be typed, not copied. */
   user-select: none;
   -webkit-user-select: none;
 }
 
+.challenge-words li {
+  padding: 0.375rem 0.5rem;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--inset);
+}
+
+.challenge-words .is-typed {
+  background: var(--ice-bg);
+  color: var(--ice);
+}
+
+.challenge-words .is-current {
+  border-color: var(--ink);
+  background: var(--surface);
+}
+
+.challenge-words .is-wrong {
+  border-color: var(--danger);
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
 .challenge-wrong {
-  color: #d32f2f;
-  opacity: 1;
+  color: var(--danger);
+  font-weight: 600;
+}
+
+/* Too narrow for five lock types in a row: two rows of two under the first. */
+@media (max-width: 44rem) {
+  .lock-types {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .lock-type:first-child {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 30rem) {
+  .readout {
+    grid-template-columns: 1fr;
+  }
+
+  .secret {
+    flex-wrap: wrap;
+  }
+
+  .entry-text {
+    flex-basis: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
 }

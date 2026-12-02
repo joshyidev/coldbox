@@ -12,12 +12,13 @@ import {
   type ListEntriesResponse,
   type RevealedEntry,
   type SetLockRequest,
-  type TurnLockOffRequest,
+  type SetScheduleRequest,
+  type TurnOffRequest,
   type UpdateEntryRequest,
 } from "@coldbox/shared";
 import { DecryptionError } from "./crypto.ts";
 import { DamagedEntryError, LockRefusalError, type EntryStore } from "./entries.ts";
-import { parseLock } from "./locks.ts";
+import { parseLock, parseSchedule } from "./locks.ts";
 
 export interface AppOptions {
   entries: EntryStore;
@@ -48,9 +49,10 @@ const idParamsSchema = {
   required: ["id"],
   properties: { id: { type: "string" } },
 } as const;
-// Only the outline is checked here; parseLock checks the rest and says what
-// is wrong in plain words.
+// Only the outline is checked here; parseLock and parseSchedule check the
+// rest and say what is wrong in plain words.
 const lockSchema = { type: "object" } as const;
+const scheduleSchema = { type: "object" } as const;
 
 export async function buildApp({ entries, webRoot, logger = false }: AppOptions) {
   const app: FastifyInstance = Fastify({ logger });
@@ -67,7 +69,7 @@ export async function buildApp({ entries, webRoot, logger = false }: AppOptions)
     if (err instanceof LockRefusalError) {
       return reply.code(err.statusCode).send({
         error: err.message,
-        ...(err.unlocksAt !== undefined && { unlocksAt: new Date(err.unlocksAt).toISOString() }),
+        ...(err.changesAt !== undefined && { changesAt: new Date(err.changesAt).toISOString() }),
       } satisfies ErrorResponse);
     }
     if (err instanceof DecryptionError || err instanceof DamagedEntryError) {
@@ -98,21 +100,31 @@ export async function buildApp({ entries, webRoot, logger = false }: AppOptions)
           type: "object",
           required: ["name", "text"],
           additionalProperties: false,
-          properties: { name: nameSchema, text: textSchema, lock: lockSchema },
+          properties: {
+            name: nameSchema,
+            text: textSchema,
+            lock: lockSchema,
+            schedule: scheduleSchema,
+          },
         },
       },
     },
     async (request, reply): Promise<EntrySummary> => {
-      const { name, text, lock } = request.body;
-      const entry = entries.create(name, text, lock === undefined ? undefined : parseLock(lock));
+      const { name, text, lock, schedule } = request.body;
+      const entry = entries.create(
+        name,
+        text,
+        lock === undefined ? undefined : parseLock(lock),
+        schedule === undefined ? undefined : parseSchedule(schedule),
+      );
       reply.code(201);
       return entry;
     },
   );
 
-  // A POST rather than a GET: revealing text is an action (step 7 logs it),
-  // and a GET could be prefetched or cached. A locked entry gets a 423 that
-  // says what the lock still needs.
+  // A POST rather than a GET: revealing text is an action (step 9 logs it),
+  // and a GET could be prefetched or cached. A blocked entry gets a 423 that
+  // says what the text is waiting for.
   app.post<{ Params: { id: string } }>(
     "/api/entries/:id/reveal",
     { schema: { params: idParamsSchema } },
@@ -172,9 +184,29 @@ export async function buildApp({ entries, webRoot, logger = false }: AppOptions)
     },
   );
 
+  app.put<{ Params: { id: string }; Body: SetScheduleRequest }>(
+    "/api/entries/:id/schedule",
+    {
+      schema: {
+        params: idParamsSchema,
+        body: {
+          type: "object",
+          required: ["schedule"],
+          additionalProperties: false,
+          properties: { schedule: scheduleSchema },
+        },
+      },
+    },
+    async (request, reply): Promise<EntrySummary | ErrorResponse> => {
+      const entry = entries.setSchedule(request.params.id, parseSchedule(request.body.schedule));
+      if (!entry) return reply.code(404).send(noSuchEntry);
+      return entry;
+    },
+  );
+
   // The body may be left out; only a random text lock needs the answer.
-  app.post<{ Params: { id: string }; Body: TurnLockOffRequest | undefined }>(
-    "/api/entries/:id/lock/off",
+  app.post<{ Params: { id: string }; Body: TurnOffRequest | undefined }>(
+    "/api/entries/:id/off",
     {
       schema: {
         params: idParamsSchema,
@@ -186,17 +218,17 @@ export async function buildApp({ entries, webRoot, logger = false }: AppOptions)
       },
     },
     async (request, reply): Promise<EntrySummary | ErrorResponse> => {
-      const entry = entries.turnLockOff(request.params.id, request.body?.answer);
+      const entry = entries.turnOff(request.params.id, request.body?.answer);
       if (!entry) return reply.code(404).send(noSuchEntry);
       return entry;
     },
   );
 
   app.post<{ Params: { id: string } }>(
-    "/api/entries/:id/lock/on",
+    "/api/entries/:id/on",
     { schema: { params: idParamsSchema } },
     async (request, reply): Promise<EntrySummary | ErrorResponse> => {
-      const entry = entries.turnLockOn(request.params.id);
+      const entry = entries.turnOn(request.params.id);
       if (!entry) return reply.code(404).send(noSuchEntry);
       return entry;
     },

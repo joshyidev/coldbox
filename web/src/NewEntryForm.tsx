@@ -5,11 +5,13 @@ import { LockEditor, lockFromDraft, type LockDraft } from "./LockEditor";
 
 interface Props {
   onCreated: () => Promise<void>;
-  /** The server's time zone, which schedule windows and dates are read in. */
+  /** Closes the form. Left out, the form cannot be closed. */
+  onCancel?: () => void;
+  /** The server's time zone, which time ranges and dates are read in. */
   timeZone: string;
 }
 
-export function NewEntryForm({ onCreated, timeZone }: Props) {
+export function NewEntryForm({ onCreated, onCancel, timeZone }: Props) {
   const [name, setName] = useState("");
   const [text, setText] = useState("");
   const [lock, setLock] = useState<LockDraft>({ type: "none" });
@@ -36,7 +38,7 @@ export function NewEntryForm({ onCreated, timeZone }: Props) {
   return (
     <form className="card new-entry" onSubmit={submit}>
       <h2>New entry</h2>
-      <label>
+      <label className="field">
         <span>Name</span>
         <input
           value={name}
@@ -46,9 +48,10 @@ export function NewEntryForm({ onCreated, timeZone }: Props) {
           title="The name cannot be blank."
           maxLength={ENTRY_NAME_MAX_LENGTH}
           autoComplete="off"
+          autoFocus
         />
       </label>
-      <label>
+      <label className="field">
         <span>Text</span>
         <textarea
           value={text}
@@ -67,7 +70,13 @@ export function NewEntryForm({ onCreated, timeZone }: Props) {
         </p>
       )}
       <div className="actions">
-        <button type="submit" disabled={busy}>
+        <span className="spacer" />
+        {onCancel && (
+          <button type="button" className="btn ghost" onClick={onCancel}>
+            Cancel
+          </button>
+        )}
+        <button type="submit" className="btn primary" disabled={busy}>
           Add entry
         </button>
       </div>

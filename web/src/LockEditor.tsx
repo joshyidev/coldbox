@@ -1,15 +1,15 @@
+import { useId } from "react";
 import {
   DELAY_MAX_MINUTES,
   instantToZonedDateTime,
   RANDOM_TEXT_MAX_WORDS,
-  SCHEDULE_MAX_WINDOWS,
   WEEKDAY_NAMES,
   zonedDateTimeToInstant,
   type Lock,
   type LockType,
-  type ScheduleWindow,
-  type Weekday,
+  type TimeRangeLock,
 } from "@coldbox/shared";
+import { WEEK_ORDER, WeekStrip } from "./WeekStrip";
 
 type DelayUnit = "minutes" | "hours" | "days";
 
@@ -18,35 +18,39 @@ const UNIT_MINUTES: Record<DelayUnit, number> = { minutes: 1, hours: 60, days: 2
 /**
  * A lock being edited. The until date is kept as the text of a
  * datetime-local input, read in the server's time zone, so that it matches
- * the schedule windows and the times shown elsewhere. Numbers are kept as
- * the text of their inputs.
+ * the time ranges and the times shown elsewhere. Numbers are kept as the
+ * text of their inputs. A time range is edited as it is stored.
  */
 export type LockDraft =
   | { type: "none" }
-  | { type: "schedule"; windows: ScheduleWindow[] }
+  | TimeRangeLock
   | { type: "until"; local: string }
   | { type: "randomText"; words: string }
   | { type: "delay"; amount: string; unit: DelayUnit };
 
-const TYPE_LABELS: Record<LockType, string> = {
+export const LOCK_TYPE_LABELS: Record<LockType, string> = {
   none: "No lock",
-  schedule: "Schedule",
+  timeRange: "Time range",
   until: "Until a date",
   randomText: "Random text",
   delay: "Delay",
 };
 
-/** Monday first, as most weeks are read. */
-const WEEK_ORDER: Weekday[] = [1, 2, 3, 4, 5, 6, 0];
-
-const newWindow = (): ScheduleWindow => ({ days: [1, 2, 3, 4, 5], start: "09:00", end: "17:00" });
+/** What each lock does, in a line, for choosing between them. */
+const TYPE_HINTS: Record<LockType, string> = {
+  none: "Always available.",
+  timeRange: "Turn off only in set hours.",
+  until: "Sealed until then.",
+  randomText: "Type random words to open.",
+  delay: "Ask, then wait.",
+};
 
 export function draftFromLock(lock: Lock, timeZone: string): LockDraft {
   switch (lock.type) {
     case "none":
       return { type: "none" };
-    case "schedule":
-      return { type: "schedule", windows: lock.windows.map((w) => ({ ...w, days: [...w.days] })) };
+    case "timeRange":
+      return lock;
     case "until":
       return { type: "until", local: instantToZonedDateTime(Date.parse(lock.until), timeZone) };
     case "randomText":
@@ -64,8 +68,8 @@ export function lockFromDraft(draft: LockDraft, timeZone: string): Lock {
   switch (draft.type) {
     case "none":
       return { type: "none" };
-    case "schedule":
-      return { type: "schedule", windows: draft.windows };
+    case "timeRange":
+      return draft;
     case "until": {
       const t = zonedDateTimeToInstant(draft.local, timeZone);
       if (Number.isNaN(t)) throw new Error("Choose the date and time the lock lasts until.");
@@ -88,8 +92,8 @@ function emptyDraft(type: LockType, timeZone: string): LockDraft {
   switch (type) {
     case "none":
       return { type: "none" };
-    case "schedule":
-      return { type: "schedule", windows: [newWindow()] };
+    case "timeRange":
+      return { type: "timeRange", mode: "unlock", days: [1, 2, 3, 4, 5], start: "09:00", end: "17:00" };
     case "until": {
       // Tomorrow, on the hour.
       const local = instantToZonedDateTime(Date.now() + 24 * 60 * 60_000, timeZone);
@@ -105,152 +109,152 @@ function emptyDraft(type: LockType, timeZone: string): LockDraft {
 interface Props {
   draft: LockDraft;
   onChange: (draft: LockDraft) => void;
-  /** The server's time zone, which schedule windows and dates are read in. */
+  /** The server's time zone, which time ranges and dates are read in. */
   timeZone: string;
 }
 
 export function LockEditor({ draft, onChange, timeZone }: Props) {
-  const setWindow = (index: number, window: ScheduleWindow) => {
-    if (draft.type !== "schedule") return;
-    onChange({ ...draft, windows: draft.windows.map((w, i) => (i === index ? window : w)) });
-  };
+  // Several editors can be on the page, and each needs its own radio group.
+  const typeName = useId();
 
   return (
     <div className="lock-editor">
-      <label>
-        <span>Lock</span>
-        <select
-          value={draft.type}
-          onChange={(e) => onChange(emptyDraft(e.target.value as LockType, timeZone))}
-        >
-          {(Object.keys(TYPE_LABELS) as LockType[]).map((type) => (
-            <option key={type} value={type}>
-              {TYPE_LABELS[type]}
-            </option>
+      <fieldset>
+        <legend>Lock</legend>
+        <div className="lock-types">
+          {(Object.keys(LOCK_TYPE_LABELS) as LockType[]).map((type) => (
+            <label key={type} className="lock-type">
+              <input
+                type="radio"
+                name={typeName}
+                value={type}
+                checked={draft.type === type}
+                onChange={() => onChange(emptyDraft(type, timeZone))}
+              />
+              <b>{LOCK_TYPE_LABELS[type]}</b>
+              <small>{TYPE_HINTS[type]}</small>
+            </label>
           ))}
-        </select>
-      </label>
+        </div>
+      </fieldset>
 
-      {draft.type === "schedule" && (
-        <>
-          <p className="muted">
-            Unlocked only inside these windows, in {timeZone}. A window that ends at or before its
-            start runs past midnight.
-          </p>
-          {draft.windows.map((window, index) => (
-            <fieldset key={index} className="window">
-              <legend>Window {index + 1}</legend>
-              <div className="days">
-                {WEEK_ORDER.map((day) => (
-                  <label key={day} className="day">
-                    <input
-                      type="checkbox"
-                      checked={window.days.includes(day)}
-                      onChange={(e) =>
-                        setWindow(index, {
-                          ...window,
-                          days: e.target.checked
-                            ? [...window.days, day].sort((a, b) => a - b)
-                            : window.days.filter((d) => d !== day),
-                        })
-                      }
-                    />
-                    <span title={WEEKDAY_NAMES[day]}>{WEEKDAY_NAMES[day].slice(0, 3)}</span>
-                  </label>
-                ))}
-              </div>
-              <div className="times">
-                <label>
-                  <span>From</span>
-                  <input
-                    type="time"
-                    required
-                    value={window.start}
-                    onChange={(e) => setWindow(index, { ...window, start: e.target.value })}
-                  />
-                </label>
-                <label>
-                  <span>To</span>
-                  <input
-                    type="time"
-                    required
-                    value={window.end}
-                    onChange={(e) => setWindow(index, { ...window, end: e.target.value })}
-                  />
-                </label>
-                {draft.windows.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onChange({ ...draft, windows: draft.windows.filter((_, i) => i !== index) })
-                    }
-                  >
-                    Remove
-                  </button>
-                )}
-              </div>
-            </fieldset>
-          ))}
-          {draft.windows.length < SCHEDULE_MAX_WINDOWS && (
-            <div className="actions">
-              <button
-                type="button"
-                onClick={() => onChange({ ...draft, windows: [...draft.windows, newWindow()] })}
+      {draft.type === "timeRange" && (
+        <div className="lock-settings">
+          <div className="times">
+            <label className="field">
+              <span>In this range</span>
+              <select
+                value={draft.mode}
+                onChange={(e) => onChange({ ...draft, mode: e.target.value as TimeRangeLock["mode"] })}
               >
-                Add window
-              </button>
-            </div>
-          )}
-        </>
+                <option value="unlock">Unlock</option>
+                <option value="lock">Lock</option>
+              </select>
+            </label>
+            <label className="field">
+              <span>From</span>
+              <input
+                type="time"
+                required
+                value={draft.start}
+                onChange={(e) => onChange({ ...draft, start: e.target.value })}
+              />
+            </label>
+            <label className="field">
+              <span>To</span>
+              <input
+                type="time"
+                required
+                value={draft.end}
+                onChange={(e) => onChange({ ...draft, end: e.target.value })}
+              />
+            </label>
+          </div>
+          <div className="days">
+            {WEEK_ORDER.map((day) => (
+              <label key={day} className="day" title={WEEKDAY_NAMES[day]}>
+                <input
+                  type="checkbox"
+                  checked={draft.days.includes(day)}
+                  onChange={(e) =>
+                    onChange({
+                      ...draft,
+                      days: e.target.checked
+                        ? [...draft.days, day].sort((a, b) => a - b)
+                        : draft.days.filter((d) => d !== day),
+                    })
+                  }
+                />
+                <span>{WEEKDAY_NAMES[day].slice(0, 3)}</span>
+              </label>
+            ))}
+          </div>
+          <WeekStrip
+            ranges={[draft]}
+            label={draft.mode === "unlock" ? "Unlocked" : "Locked"}
+            timeZone={timeZone}
+          />
+          <p className="hint">
+            {draft.mode === "unlock"
+              ? `The entry can only be turned off inside this range, in ${timeZone}.`
+              : `The entry cannot be turned off inside this range, in ${timeZone}.`}
+            {draft.start !== "" &&
+              draft.end !== "" &&
+              draft.end <= draft.start &&
+              (draft.end === draft.start
+                ? " The range runs for a full 24 hours."
+                : ` The range runs past midnight, to ${draft.end} the next day.`)}
+          </p>
+        </div>
       )}
 
       {draft.type === "until" && (
-        <label>
-          <span>Locked until ({timeZone})</span>
-          <input
-            type="datetime-local"
-            required
-            value={draft.local}
-            onChange={(e) => onChange({ type: "until", local: e.target.value })}
-          />
-        </label>
+        <div className="lock-settings">
+          <div className="times">
+            <label className="field wide">
+              <span>Locked until ({timeZone})</span>
+              <input
+                type="datetime-local"
+                required
+                value={draft.local}
+                onChange={(e) => onChange({ type: "until", local: e.target.value })}
+              />
+            </label>
+          </div>
+          <p className="hint">The entry turns off by itself then. It cannot be turned off early.</p>
+        </div>
       )}
 
       {draft.type === "randomText" && (
-        <>
-          <p className="muted">
-            Turning the lock off means typing this many random words exactly, without pasting.
+        <div className="lock-settings">
+          <div className="times">
+            <label className="field">
+              <span>Number of words</span>
+              <input
+                type="number"
+                required
+                min={1}
+                max={RANDOM_TEXT_MAX_WORDS}
+                step={1}
+                value={draft.words}
+                onChange={(e) => onChange({ type: "randomText", words: e.target.value })}
+              />
+            </label>
+          </div>
+          <p className="hint">
+            Turning the entry off means typing this many random words exactly, without pasting.
             Every attempt shows new words.
           </p>
-          <label>
-            <span>Number of words</span>
-            <input
-              type="number"
-              className="number"
-              required
-              min={1}
-              max={RANDOM_TEXT_MAX_WORDS}
-              step={1}
-              value={draft.words}
-              onChange={(e) => onChange({ type: "randomText", words: e.target.value })}
-            />
-          </label>
-        </>
+        </div>
       )}
 
       {draft.type === "delay" && (
-        <>
-          <p className="muted">
-            Asking to turn the lock off starts a wait of this length, and the lock turns off when it
-            ends. Changing the computer's clock does not shorten the wait; restarting Coldbox
-            cancels it.
-          </p>
+        <div className="lock-settings">
           <div className="times">
-            <label>
+            <label className="field">
               <span>Wait</span>
               <input
                 type="number"
-                className="number"
                 required
                 min={1}
                 max={Math.floor(DELAY_MAX_MINUTES / UNIT_MINUTES[draft.unit])}
@@ -259,7 +263,7 @@ export function LockEditor({ draft, onChange, timeZone }: Props) {
                 onChange={(e) => onChange({ ...draft, amount: e.target.value })}
               />
             </label>
-            <label>
+            <label className="field">
               <span>Unit</span>
               <select
                 value={draft.unit}
@@ -273,7 +277,12 @@ export function LockEditor({ draft, onChange, timeZone }: Props) {
               </select>
             </label>
           </div>
-        </>
+          <p className="hint">
+            Asking to turn the entry off starts a wait of this length, and the entry turns off when
+            it ends. Changing the computer's clock does not shorten the wait; restarting Coldbox
+            cancels it.
+          </p>
+        </div>
       )}
     </div>
   );

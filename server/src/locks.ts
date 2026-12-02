@@ -1,24 +1,36 @@
-// The lock engine. `evaluateLock` decides whether an entry is unlocked, and
-// `decide` applies the access rules to every action on an entry. Both are
-// pure: they take the time as an argument, so tests can use a fake clock.
+// The lock engine. `evaluateLock` works out whether an entry is blocked (its
+// text is withheld) and whether it is locked (it cannot be turned off or
+// loosened), and `decide` applies the access rules to every action on an
+// entry. Both are pure: they take the time as an argument, so tests can use a
+// fake clock.
 
 import {
   DELAY_MAX_MINUTES,
   formatMinutes,
   RANDOM_TEXT_MAX_WORDS,
-  SCHEDULE_MAX_WINDOWS,
+  SCHEDULE_MAX_BLOCKS,
   type Lock,
   type LockType,
-  type ScheduleWindow,
+  type Schedule,
+  type TimeRange,
+  type TimeRangeLock,
   type Weekday,
 } from "@coldbox/shared";
-import { compileSchedule, isWithin, scheduleAt, SEARCH_LIMIT_MS } from "./schedule.ts";
+import {
+  ALL_WEEK,
+  compileRanges,
+  complement,
+  hoursAt,
+  isWithin,
+  SEARCH_LIMIT_MS,
+  type WeekHours,
+} from "./schedule.ts";
 
 const MINUTE = 60_000;
 
 /**
- * A step toward turning a lock off that is kept in memory only, never in the
- * database, so a restart drops it.
+ * A step toward turning an entry off that is kept in memory only, never in
+ * the database, so a restart drops it.
  */
 export type PendingTurnOff =
   /** A random text lock's challenge: the words the owner was last shown. */
@@ -26,19 +38,24 @@ export type PendingTurnOff =
   /** A delay lock's running wait, which ends at `endsAt` on the monotonic clock. */
   | { type: "wait"; endsAt: number };
 
-/** A lock's settings, whether it is on, and any step toward turning it off. */
+/** An entry's schedule and lock, whether it is on, and any step toward turning it off. */
 export interface LockState {
+  schedule: Schedule;
   lock: Lock;
   on: boolean;
   pending?: PendingTurnOff;
 }
 
 /** The state of a new entry, and of every entry before locks existed. */
-export const NO_LOCK: LockState = { lock: { type: "none" }, on: false };
+export const NO_LOCK: LockState = {
+  schedule: { type: "always" },
+  lock: { type: "none" },
+  on: false,
+};
 
-/** The moment a decision is made at, and the time zone schedules follow. */
+/** The moment a decision is made at, and the time zone time ranges follow. */
 export interface LockClock {
-  /** Wall-clock milliseconds since the epoch. Schedules and dates follow it. */
+  /** Wall-clock milliseconds since the epoch. Time ranges and dates follow it. */
   now: number;
   /**
    * Milliseconds on a monotonic clock, which changing the system clock does
@@ -48,77 +65,109 @@ export interface LockClock {
   timeZone: string;
 }
 
-/** Same as the shared `LockStatus`, with `changesAt` as epoch milliseconds. */
+/** Same as the shared `EntryStatus`, with its times as epoch milliseconds. */
 export interface LockEvaluation {
   on: boolean;
-  unlocked: boolean;
+  blocked: boolean;
+  locked: boolean;
   canTurnOff: boolean;
   canTurnOn: boolean;
-  changesAt: number | undefined;
+  blockChangesAt: number | undefined;
+  lockChangesAt: number | undefined;
 }
 
 /**
- * The state with a delay lock's finished wait applied: the lock is off.
+ * The state with a delay lock's finished wait applied: the entry is off.
  * Returns `state` itself when there is nothing to apply, so a caller can
  * tell whether the stored state needs saving.
  */
 export function settleLock(state: LockState, { monotonic }: LockClock): LockState {
-  const { lock, on, pending } = state;
+  const { schedule, lock, on, pending } = state;
   if (lock.type === "delay" && on && pending?.type === "wait" && monotonic >= pending.endsAt) {
-    return { lock, on: false };
+    return { schedule, lock, on: false };
   }
   return state;
 }
 
 /**
- * Decides whether the entry is unlocked. It is unlocked when its lock is off,
- * or when a schedule lock is on and the time is inside one of its windows.
- * An until-date lock is off once its date has passed, and a delay lock once
- * its wait has ended.
+ * Works out whether the entry is blocked and whether it is locked. Both need
+ * the entry to be on. It is blocked while its schedule covers the time, and
+ * locked while its lock's condition is not met. An entry with an until-date
+ * lock is off once its date has passed, and one with a delay lock once its
+ * wait has ended.
  */
 export function evaluateLock(state: LockState, clock: LockClock): LockEvaluation {
-  const { lock, on, pending } = settleLock(state, clock);
+  const { schedule, lock, on, pending } = settleLock(state, clock);
   const { now, timeZone } = clock;
+
+  let isOn = on;
+  let locked = on;
+  let canTurnOff = on;
+  let canTurnOn = !on;
+  let lockChangesAt: number | undefined;
+  /** When the entry turns off by itself, if it is going to. */
+  let turnsOffAt: number | undefined;
   switch (lock.type) {
     case "none":
-      return { on: false, unlocked: true, canTurnOff: false, canTurnOn: false, changesAt: undefined };
-    case "schedule": {
-      if (!on) {
-        return { on: false, unlocked: true, canTurnOff: false, canTurnOn: true, changesAt: undefined };
+      locked = false;
+      break;
+    case "timeRange":
+      if (on) {
+        const { inside, changesAt } = hoursAt(lockedHours(lock), now, timeZone);
+        locked = inside;
+        canTurnOff = !inside;
+        lockChangesAt = changesAt;
       }
-      const { inside, changesAt } = scheduleAt(compileSchedule(lock.windows), now, timeZone);
-      return { on: true, unlocked: inside, canTurnOff: inside, canTurnOn: false, changesAt };
-    }
+      break;
     case "until": {
-      // It turns off by itself when the date passes, so it is never turned
-      // off by hand. Turning it back on takes a new date (a setLock).
+      // The entry turns off by itself when the date passes, so it is never
+      // turned off by hand. Turning it back on takes a new date (a setLock).
       const until = Date.parse(lock.until);
-      const isOn = on && now < until;
-      return {
-        on: isOn,
-        unlocked: !isOn,
-        canTurnOff: false,
-        canTurnOn: !on && now < until,
-        changesAt: isOn ? until : undefined,
-      };
+      isOn = on && now < until;
+      locked = isOn;
+      canTurnOff = false;
+      canTurnOn = !on && now < until;
+      if (isOn) lockChangesAt = turnsOffAt = until;
+      break;
     }
     case "randomText":
-      // Typing a challenge's words turns it off, which can start at any time.
-      return { on, unlocked: !on, canTurnOff: on, canTurnOn: !on, changesAt: undefined };
-    case "delay": {
+      // Typing a challenge's words turns the entry off, which can start at
+      // any time.
+      break;
+    case "delay":
       // The wait's end is shown on the wall clock, but only the monotonic
       // clock decides when it comes.
-      const waitEndsAt =
-        on && pending?.type === "wait" ? now + (pending.endsAt - clock.monotonic) : undefined;
-      return {
-        on,
-        unlocked: !on,
-        canTurnOff: on && waitEndsAt === undefined,
-        canTurnOn: !on,
-        changesAt: waitEndsAt,
-      };
-    }
+      if (on && pending?.type === "wait") {
+        canTurnOff = false;
+        lockChangesAt = turnsOffAt = now + (pending.endsAt - clock.monotonic);
+      }
+      break;
   }
+
+  let blocked = false;
+  let blockChangesAt: number | undefined;
+  if (isOn) {
+    const { inside, changesAt } = hoursAt(blockedHours(schedule), now, timeZone);
+    blocked = inside;
+    // A block ends early if the entry turns off inside it, and one that
+    // would start after the entry has turned off never does.
+    if (changesAt === undefined) blockChangesAt = inside ? turnsOffAt : undefined;
+    else if (turnsOffAt === undefined || changesAt < turnsOffAt) blockChangesAt = changesAt;
+    else blockChangesAt = inside ? turnsOffAt : undefined;
+  }
+
+  return { on: isOn, blocked, locked, canTurnOff, canTurnOn, blockChangesAt, lockChangesAt };
+}
+
+/** The hours of the week `schedule` blocks an entry that is on. */
+function blockedHours(schedule: Schedule): WeekHours {
+  return schedule.type === "always" ? ALL_WEEK : compileRanges(schedule.blocks);
+}
+
+/** The hours of the week a time range lock keeps an entry that is on locked. */
+function lockedHours(lock: TimeRangeLock): WeekHours {
+  const range = compileRanges([lock]);
+  return lock.mode === "lock" ? range : complement(range);
 }
 
 export type EntryAction =
@@ -127,17 +176,22 @@ export type EntryAction =
   | { type: "rename" }
   | { type: "delete" }
   /**
-   * Turn the lock off, or start to: a delay lock starts its wait. A random
+   * Turn the entry off, or start to: a delay lock starts its wait. A random
    * text lock needs `answer`, the current challenge's words as typed.
    */
   | { type: "turnOff"; answer?: string }
   /**
-   * Turn the lock back on. A lock that is already on stays on, and loses any
+   * Turn the entry on. One that is already on stays on, and loses any
    * challenge or running wait.
    */
   | { type: "turnOn" }
-  /** Set a new lock or change the current one's settings; this turns it on. */
+  /**
+   * Set a new lock or change the current one's settings. Any lock other than
+   * none also turns the entry on.
+   */
   | { type: "setLock"; lock: Lock }
+  /** Set when the entry is blocked. It stays on or off as it was. */
+  | { type: "setSchedule"; schedule: Schedule }
   /**
    * Show a random text lock's owner new words to type, which replace any
    * shown before. The caller draws them, so this stays pure.
@@ -148,31 +202,46 @@ export type Decision =
   | { allowed: true; state: LockState }
   | {
       allowed: false;
-      /** 400: the new lock is invalid. 409: nothing to do it with. 423: the entry is locked. */
+      /**
+       * 400: the new lock is invalid. 409: nothing to do it with. 423: the
+       * entry is blocked or locked.
+       */
       status: 400 | 409 | 423;
       reason: string;
-      /** When the entry next unlocks by itself, for a 423. */
-      unlocksAt?: number;
+      /** When what refused a 423 next changes by itself: the block ends, or the entry unlocks. */
+      changesAt?: number;
     };
 
 /**
  * Applies the access rules to `action` on an entry in `current`. When the
- * action is allowed, the result carries the lock state after it.
+ * action is allowed, the result carries the state after it.
+ *
+ * The text is out of reach while the entry is blocked. Turning the entry
+ * off, loosening its lock or schedule, and deleting it are out of reach while
+ * it is locked.
  *
  * Adding an entry is always allowed: a new entry starts from NO_LOCK, which
- * is unlocked, so it is decided as a setLock from there.
+ * is neither blocked nor locked, so it is decided as a setSchedule and a
+ * setLock from there.
  */
 export function decide(current: LockState, action: EntryAction, clock: LockClock): Decision {
   const state = settleLock(current, clock);
   const now = evaluateLock(state, clock);
   const allow = (next: LockState = state): Decision => ({ allowed: true, state: next });
-  const locked = (reason: string, needs = whatItNeeds(state, now, clock)): Decision => ({
+  const blocked = (reason: string): Decision => ({
+    allowed: false,
+    status: 423,
+    reason: `${reason} ${whatTheTextNeeds(state, now, clock)}`,
+    ...(now.blockChangesAt !== undefined && { changesAt: now.blockChangesAt }),
+  });
+  const locked = (reason: string, needs = whatTheLockNeeds(state, now, clock)): Decision => ({
     allowed: false,
     status: 423,
     reason: `${reason} ${needs}`,
-    ...(now.changesAt !== undefined && { unlocksAt: now.changesAt }),
+    ...(now.lockChangesAt !== undefined && { changesAt: now.lockChangesAt }),
   });
   const conflict = (reason: string): Decision => ({ allowed: false, status: 409, reason });
+  const { schedule, lock, pending } = state;
 
   switch (action.type) {
     case "rename":
@@ -180,35 +249,39 @@ export function decide(current: LockState, action: EntryAction, clock: LockClock
       return allow();
 
     case "reveal":
-      return now.unlocked ? allow() : locked("This entry is locked.");
+      return now.blocked ? blocked("This entry is blocked.") : allow();
     case "editText":
-      return now.unlocked ? allow() : locked("The text can only be edited while the entry is unlocked.");
+      return now.blocked
+        ? blocked("The text can only be edited while the entry is not blocked.")
+        : allow();
     case "delete":
-      return now.unlocked ? allow() : locked("The entry can only be deleted while it is unlocked.");
+      // Deleting takes away every block still to come, so it is a loosening.
+      return now.locked ? locked("The entry can only be deleted while it is unlocked.") : allow();
 
     case "turnOff": {
       if (!now.on) return allow();
-      const { lock, pending } = state;
+      const off: LockState = { schedule, lock, on: false };
       switch (lock.type) {
         case "none":
-          return allow();
-        case "schedule":
-          return now.canTurnOff
-            ? allow({ lock, on: false })
-            : locked("The lock can only be turned off inside one of its windows.");
+          return allow(off);
+        case "timeRange":
+          return now.locked
+            ? locked("The entry can only be turned off in its unlocked hours.")
+            : allow(off);
         case "until":
-          return locked("This lock turns off by itself when its date passes.");
+          return locked("This entry turns off by itself when its date passes.");
         case "randomText":
           if (pending?.type !== "challenge") {
             return locked("There are no words to check the answer against.", "Ask for new words first.");
           }
           return matchesWords(action.answer, pending.words)
-            ? allow({ lock, on: false })
+            ? allow(off)
             : locked("The words did not match.", "Each attempt needs new words.");
         case "delay":
           // Asking again while the wait runs changes nothing.
           if (pending?.type === "wait") return allow();
           return allow({
+            schedule,
             lock,
             on: true,
             pending: { type: "wait", endsAt: clock.monotonic + lock.minutes * MINUTE },
@@ -217,25 +290,34 @@ export function decide(current: LockState, action: EntryAction, clock: LockClock
     }
 
     case "turnOn":
-      if (now.on || now.canTurnOn) return allow({ lock: state.lock, on: true });
+      if (now.on || now.canTurnOn) return allow({ schedule, lock, on: true });
+      // Only an until-date lock whose date has passed cannot be turned on.
       return conflict(
-        state.lock.type === "none"
-          ? "This entry has no lock to turn on. Set one instead."
-          : "The lock's date has passed. Set a new date in the future to turn it back on.",
+        "The lock's date has passed. Set a new date in the future to turn the entry back on.",
       );
 
     case "setLock": {
       const problem = problemWithNewLock(action.lock, clock);
       if (problem) return { allowed: false, status: 400, reason: problem };
-      const next: LockState = { lock: action.lock, on: action.lock.type !== "none" };
-      if (now.unlocked || isTighter(action.lock, state.lock)) return allow(next);
-      return locked(loosenRefusal(state.lock, action.lock));
+      const next: LockState = {
+        schedule,
+        lock: action.lock,
+        on: action.lock.type === "none" ? now.on : true,
+      };
+      if (!now.locked || isTighter(action.lock, lock)) return allow(next);
+      return locked(loosenRefusal(lock, action.lock));
     }
 
+    case "setSchedule":
+      if (!now.locked || covers(action.schedule, schedule)) {
+        return allow({ ...state, schedule: action.schedule });
+      }
+      return locked("While the entry is locked, blocked time can only be added, not removed.");
+
     case "startChallenge":
-      if (state.lock.type !== "randomText") return conflict("Only a random text lock has words to type.");
-      if (!now.on) return conflict("The lock is already off.");
-      return allow({ lock: state.lock, on: true, pending: { type: "challenge", words: action.words } });
+      if (lock.type !== "randomText") return conflict("Only a random text lock has words to type.");
+      if (!now.on) return conflict("The entry is already off.");
+      return allow({ schedule, lock, on: true, pending: { type: "challenge", words: action.words } });
   }
 }
 
@@ -252,8 +334,8 @@ export function matchesWords(answer: string | undefined, words: readonly string[
 /** Whether `next` restricts at least as much as `current`, without changing type. */
 export function isTighter(next: Lock, current: Lock): boolean {
   if (next.type === "none" || current.type === "none") return next.type === current.type;
-  if (next.type === "schedule" && current.type === "schedule") {
-    return isWithin(compileSchedule(next.windows), compileSchedule(current.windows));
+  if (next.type === "timeRange" && current.type === "timeRange") {
+    return isWithin(lockedHours(current), lockedHours(next));
   }
   if (next.type === "until" && current.type === "until") {
     return Date.parse(next.until) >= Date.parse(current.until);
@@ -267,23 +349,26 @@ export function isTighter(next: Lock, current: Lock): boolean {
   return false;
 }
 
+/** Whether `next` blocks at every moment that `current` does. */
+export function covers(next: Schedule, current: Schedule): boolean {
+  return isWithin(blockedHours(current), blockedHours(next));
+}
+
 /**
  * Why `lock` cannot be set at `clock.now`, or undefined if it can. A lock
- * must leave the entry able to unlock later: a schedule needs a window to
- * come, and a date must be in the future.
+ * must leave the entry able to unlock later: a time range needs unlocked
+ * hours, and a date must be in the future.
  */
-function problemWithNewLock(lock: Lock, { now, timeZone }: LockClock): string | undefined {
+function problemWithNewLock(lock: Lock, { now }: LockClock): string | undefined {
   switch (lock.type) {
     case "none":
     case "randomText":
     case "delay":
       return undefined;
-    case "schedule": {
-      const { inside, changesAt } = scheduleAt(compileSchedule(lock.windows), now, timeZone);
-      return inside || changesAt !== undefined
+    case "timeRange":
+      return complement(lockedHours(lock)).intervals.length > 0
         ? undefined
-        : "This schedule has no window coming up, so the entry could never be unlocked.";
-    }
+        : "This time range has no unlocked hours, so the entry could never be turned off.";
     case "until":
       return Date.parse(lock.until) > now ? undefined : "The date must be in the future.";
   }
@@ -294,8 +379,8 @@ function loosenRefusal(current: Lock, next: Lock): string {
     return "The lock can only be removed or changed to another type while the entry is unlocked.";
   }
   switch (current.type) {
-    case "schedule":
-      return "While the entry is locked, windows can only be removed or shortened, not added, lengthened or moved.";
+    case "timeRange":
+      return "While the entry is locked, locked hours can only be added, not removed.";
     case "until":
       return "While the entry is locked, the date can only be moved later.";
     case "randomText":
@@ -303,28 +388,42 @@ function loosenRefusal(current: Lock, next: Lock): string {
     case "delay":
       return "While the entry is locked, the wait can only be made longer.";
     case "none":
-      // Never reached: a lock of type none is always unlocked.
+      // Never reached: an entry with no lock is never locked.
       return "The lock cannot be changed now.";
   }
 }
 
+/** What a blocked entry's text is waiting for, as a sentence. */
+function whatTheTextNeeds(state: LockState, now: LockEvaluation, clock: LockClock): string {
+  // A scheduled block ends by itself. Blocked at all times, the text waits
+  // for the entry to be turned off, which is up to the lock.
+  if (state.schedule.type === "weekly" && now.blockChangesAt !== undefined) {
+    return `The block ends ${formatInstant(now.blockChangesAt, clock.timeZone)}.`;
+  }
+  if (!now.locked) return "It can be turned off now.";
+  if (state.lock.type === "timeRange" && now.lockChangesAt !== undefined) {
+    return `It can be turned off from ${formatInstant(now.lockChangesAt, clock.timeZone)}.`;
+  }
+  return whatTheLockNeeds(state, now, clock);
+}
+
 /** What a locked entry is waiting for, as a sentence. */
-function whatItNeeds({ lock }: LockState, now: LockEvaluation, { timeZone }: LockClock): string {
-  const when = now.changesAt === undefined ? undefined : formatInstant(now.changesAt, timeZone);
+function whatTheLockNeeds({ lock }: LockState, now: LockEvaluation, { timeZone }: LockClock): string {
+  const when = now.lockChangesAt === undefined ? undefined : formatInstant(now.lockChangesAt, timeZone);
   switch (lock.type) {
     case "none":
       return "";
-    case "schedule":
+    case "timeRange":
       return when === undefined
-        ? `No window opens in the next ${SEARCH_LIMIT_MS / (7 * 24 * 60 * MINUTE)} weeks.`
-        : `The next window opens ${when}.`;
+        ? `It does not unlock in the next ${SEARCH_LIMIT_MS / (7 * 24 * 60 * MINUTE)} weeks.`
+        : `It unlocks ${when}.`;
     case "until":
       return `It unlocks ${when}.`;
     case "randomText":
-      return `Typing ${lock.words} random ${lock.words === 1 ? "word" : "words"} turns the lock off.`;
+      return `Typing ${lock.words} random ${lock.words === 1 ? "word" : "words"} turns it off.`;
     case "delay":
       return when === undefined
-        ? `Asking to turn the lock off starts a wait of ${formatMinutes(lock.minutes)}.`
+        ? `Asking to turn it off starts a wait of ${formatMinutes(lock.minutes)}.`
         : `The wait ends ${when}.`;
   }
 }
@@ -351,7 +450,7 @@ export function formatInstant(t: number, timeZone: string): string {
   return format.format(t);
 }
 
-/** Thrown for a lock that is malformed; the message says what is wrong. */
+/** Thrown for a lock or schedule that is malformed; the message says what is wrong. */
 export class InvalidLockError extends Error {
   readonly statusCode = 400;
 
@@ -361,7 +460,7 @@ export class InvalidLockError extends Error {
   }
 }
 
-const LOCK_TYPES: readonly LockType[] = ["none", "schedule", "until", "randomText", "delay"];
+const LOCK_TYPES: readonly LockType[] = ["none", "timeRange", "until", "randomText", "delay"];
 const LOCK_TYPE_LIST = `${LOCK_TYPES.slice(0, -1)
   .map((t) => `"${t}"`)
   .join(", ")} or "${LOCK_TYPES.at(-1)}"`;
@@ -383,16 +482,13 @@ export function parseLock(input: unknown): Lock {
     case "none":
       allowOnly(input, ["type"]);
       return { type: "none" };
-    case "schedule": {
-      allowOnly(input, ["type", "windows"]);
-      const { windows } = input;
-      if (!Array.isArray(windows) || windows.length === 0) {
-        throw new InvalidLockError("A schedule needs at least one window.");
+    case "timeRange": {
+      allowOnly(input, ["type", "mode", "days", "start", "end"]);
+      const { mode } = input;
+      if (mode !== "lock" && mode !== "unlock") {
+        throw new InvalidLockError('A time range lock needs a mode: "lock" or "unlock".');
       }
-      if (windows.length > SCHEDULE_MAX_WINDOWS) {
-        throw new InvalidLockError(`A schedule can have at most ${SCHEDULE_MAX_WINDOWS} windows.`);
-      }
-      return { type: "schedule", windows: windows.map(parseWindow) };
+      return { type: "timeRange", mode, ...parseRange(input, "The time range") };
     }
     case "until": {
       allowOnly(input, ["type", "until"]);
@@ -430,10 +526,44 @@ export function parseLock(input: unknown): Lock {
   }
 }
 
-function parseWindow(input: unknown, index: number): ScheduleWindow {
-  const which = `Window ${index + 1}`;
+/**
+ * Checks that `input` is a well-formed schedule and returns it in its stored
+ * form, each block's days sorted without repeats. Throws InvalidLockError
+ * otherwise.
+ */
+export function parseSchedule(input: unknown): Schedule {
+  if (!isRecord(input) || typeof input.type !== "string") {
+    throw new InvalidLockError('A schedule needs a type: "always" or "weekly".');
+  }
+  switch (input.type) {
+    case "always":
+      allowOnly(input, ["type"], "The schedule");
+      return { type: "always" };
+    case "weekly": {
+      allowOnly(input, ["type", "blocks"], "The schedule");
+      const { blocks } = input;
+      if (!Array.isArray(blocks)) {
+        throw new InvalidLockError("A weekly schedule needs a list of blocks.");
+      }
+      if (blocks.length > SCHEDULE_MAX_BLOCKS) {
+        throw new InvalidLockError(`A schedule can have at most ${SCHEDULE_MAX_BLOCKS} blocks.`);
+      }
+      return { type: "weekly", blocks: blocks.map(parseBlock) };
+    }
+    default:
+      throw new InvalidLockError('The schedule type must be "always" or "weekly".');
+  }
+}
+
+function parseBlock(input: unknown, index: number): TimeRange {
+  const which = `Block ${index + 1}`;
   if (!isRecord(input)) throw new InvalidLockError(`${which} must be an object.`);
   allowOnly(input, ["days", "start", "end"], which);
+  return parseRange(input, which);
+}
+
+/** The days and times of `input`, which `which` names in any complaint. */
+function parseRange(input: Record<string, unknown>, which: string): TimeRange {
   const { days, start, end } = input;
   if (
     !Array.isArray(days) ||
@@ -442,9 +572,9 @@ function parseWindow(input: unknown, index: number): ScheduleWindow {
   ) {
     throw new InvalidLockError(`${which} needs at least one day, each from 0 (Sunday) to 6 (Saturday).`);
   }
-  for (const [label, time] of [["start", start], ["end", end]] as const) {
+  for (const [label, time] of [["a start", start], ["an end", end]] as const) {
     if (typeof time !== "string" || !CLOCK_TIME.test(time)) {
-      throw new InvalidLockError(`${which} needs a ${label} time as HH:MM, from 00:00 to 23:59.`);
+      throw new InvalidLockError(`${which} needs ${label} time as HH:MM, from 00:00 to 23:59.`);
     }
   }
   return {

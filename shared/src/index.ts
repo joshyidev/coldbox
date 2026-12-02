@@ -3,7 +3,7 @@
 export * from "./locks.js";
 export * from "./time.js";
 
-import type { Lock, LockStatus } from "./locks.js";
+import type { EntryStatus, Lock, Schedule } from "./locks.js";
 
 export interface HealthResponse {
   status: "ok";
@@ -22,10 +22,12 @@ export interface EntrySummary {
   createdAt: string;
   /** ISO 8601 timestamp of the last rename or text edit. */
   updatedAt: string;
-  /** The lock's settings. They are not secret, so they are always sent. */
+  /** When the entry is blocked while it is on. */
+  schedule: Schedule;
+  /** What keeps the entry from being turned off or loosened. */
   lock: Lock;
-  /** The lock's state when the response was made. */
-  status: LockStatus;
+  /** The entry's state when the response was made. */
+  status: EntryStatus;
 }
 
 /** An entry with its decrypted text, as returned by a reveal request. */
@@ -35,15 +37,17 @@ export interface RevealedEntry extends EntrySummary {
 
 export interface ListEntriesResponse {
   entries: EntrySummary[];
-  /** IANA time zone the server evaluates schedule windows in. */
+  /** IANA time zone the server reads schedules and time ranges in. */
   timeZone: string;
 }
 
 export interface CreateEntryRequest {
   name: string;
   text: string;
-  /** Left out, the entry has no lock. */
+  /** Left out, the entry has no lock. Any other lock than none turns the entry on. */
   lock?: Lock;
+  /** Left out, the entry is blocked at all times while it is on. */
+  schedule?: Schedule;
 }
 
 /** Fields left out stay as they are; at least one must be given. */
@@ -53,20 +57,29 @@ export interface UpdateEntryRequest {
 }
 
 /**
- * Sets a new lock, or changes the settings of the current one. The lock is
- * turned on. While the entry is locked, only a tighter lock of the same type
- * is accepted.
+ * Sets a new lock, or changes the settings of the current one. Any lock
+ * other than none also turns the entry on. While the entry is locked, only a
+ * tighter lock of the same type is accepted.
  */
 export interface SetLockRequest {
   lock: Lock;
 }
 
 /**
- * Body of a request to turn a lock off; it may be left out. A schedule lock
- * turns off at once inside a window. A delay lock starts its wait, and turns
- * off when the wait ends. A random text lock needs `answer`.
+ * Sets when the entry is blocked. The entry stays on or off as it was. While
+ * the entry is locked, blocked time can only be added.
  */
-export interface TurnLockOffRequest {
+export interface SetScheduleRequest {
+  schedule: Schedule;
+}
+
+/**
+ * Body of a request to turn an entry off; it may be left out. With no lock,
+ * or in a time range lock's unlocked hours, the entry turns off at once. A
+ * delay lock starts its wait, and the entry turns off when the wait ends. A
+ * random text lock needs `answer`.
+ */
+export interface TurnOffRequest {
   /**
    * For a random text lock: the words of the current challenge, typed out
    * and separated by spaces. Right or wrong, the attempt uses up the
@@ -79,7 +92,7 @@ export interface TurnLockOffRequest {
 export const CHALLENGE_ANSWER_MAX_LENGTH = 10_000;
 
 /**
- * A random text lock's challenge: the words to type to turn the lock off.
+ * A random text lock's challenge: the words to type to turn the entry off.
  * Asking again replaces them with new words.
  */
 export interface ChallengeResponse {
@@ -90,9 +103,9 @@ export interface ChallengeResponse {
 export interface ErrorResponse {
   error: string;
   /**
-   * Sent when a request is refused because the entry is locked: the ISO 8601
-   * time it next unlocks by itself (the next window opens, the date passes,
-   * or the wait ends).
+   * Sent when a request is refused because the entry is blocked or locked:
+   * the ISO 8601 time at which that next changes by itself (the scheduled
+   * block ends, the locked hours end, the date passes, or the wait ends).
    */
-  unlocksAt?: string;
+  changesAt?: string;
 }

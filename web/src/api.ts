@@ -7,7 +7,7 @@ import type {
   Lock,
   RevealedEntry,
   SetLockRequest,
-  TurnLockOffRequest,
+  TurnOffRequest,
   UpdateEntryRequest,
 } from "@coldbox/shared";
 
@@ -44,13 +44,13 @@ export const api = {
   setLock: (id: string, lock: Lock) =>
     call<EntrySummary>("PUT", `${entryUrl(id)}/lock`, { lock } satisfies SetLockRequest),
   /** `answer` is for a random text lock: the current challenge's words, as typed. */
-  turnLockOff: (id: string, answer?: string) =>
+  turnOff: (id: string, answer?: string) =>
     call<EntrySummary>(
       "POST",
-      `${entryUrl(id)}/lock/off`,
-      answer === undefined ? undefined : ({ answer } satisfies TurnLockOffRequest),
+      `${entryUrl(id)}/off`,
+      answer === undefined ? undefined : ({ answer } satisfies TurnOffRequest),
     ),
-  turnLockOn: (id: string) => call<EntrySummary>("POST", `${entryUrl(id)}/lock/on`),
+  turnOn: (id: string) => call<EntrySummary>("POST", `${entryUrl(id)}/on`),
   /** New words to type for a random text lock; any shown before stop working. */
   startChallenge: (id: string) => call<ChallengeResponse>("POST", `${entryUrl(id)}/lock/challenge`),
 };

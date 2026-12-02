@@ -10,6 +10,7 @@ import type {
   ListEntriesResponse,
   Lock,
   RevealedEntry,
+  Schedule,
 } from "@coldbox/shared";
 import { buildApp } from "../src/app.ts";
 import { openDatabase } from "../src/db.ts";
@@ -42,11 +43,16 @@ afterEach(async () => {
   db.close();
 });
 
-async function createEntry(name: string, text: string, lock?: Lock): Promise<EntrySummary> {
+async function createEntry(
+  name: string,
+  text: string,
+  lock?: Lock,
+  schedule?: Schedule,
+): Promise<EntrySummary> {
   const res = await app.inject({
     method: "POST",
     url: "/api/entries",
-    payload: { name, text, ...(lock && { lock }) },
+    payload: { name, text, ...(lock && { lock }), ...(schedule && { schedule }) },
   });
   assert.equal(res.statusCode, 201, res.body);
   return res.json<EntrySummary>();
@@ -103,8 +109,9 @@ test("unknown entries get a 404 on every route", async () => {
     ["PATCH", "/api/entries/nope", { name: "x" }],
     ["DELETE", "/api/entries/nope", undefined],
     ["PUT", "/api/entries/nope/lock", { lock: { type: "none" } }],
-    ["POST", "/api/entries/nope/lock/off", undefined],
-    ["POST", "/api/entries/nope/lock/on", undefined],
+    ["PUT", "/api/entries/nope/schedule", { schedule: { type: "always" } }],
+    ["POST", "/api/entries/nope/off", undefined],
+    ["POST", "/api/entries/nope/on", undefined],
     ["POST", "/api/entries/nope/lock/challenge", undefined],
   ] as const) {
     const res = await app.inject({ method, url, payload });
@@ -175,30 +182,39 @@ test("unknown API routes get a JSON 404", async () => {
   assert.deepEqual(res.json(), { error: "Not found" });
 });
 
-test("a locked entry refuses reveal, edit and delete with a 423 that says when it unlocks", async () => {
-  const lock: Lock = { type: "schedule", windows: [{ days: [2], start: "20:00", end: "22:00" }] };
+test("a blocked and locked entry refuses with a 423 that says what it is waiting for", async () => {
+  // Locked except on Tuesdays from 20:00 to 22:00, and blocked at all times.
+  const lock: Lock = { type: "timeRange", mode: "unlock", days: [2], start: "20:00", end: "22:00" };
   const entry = await createEntry("Bank", "hunter2", lock);
   assert.deepEqual(entry.lock, lock);
-  assert.equal(entry.status.unlocked, false);
+  assert.deepEqual(entry.schedule, { type: "always" });
+  assert.deepEqual([entry.status.blocked, entry.status.locked], [true, true]);
 
-  const expected: ErrorResponse = {
-    error: "This entry is locked. The next window opens Tue, Dec 1, 2026, 20:00 EST.",
-    unlocksAt: "2026-12-02T01:00:00.000Z",
-  };
+  // The block does not end by itself, so there is no time to give.
   const reveal = await app.inject({ method: "POST", url: `/api/entries/${entry.id}/reveal` });
   assert.equal(reveal.statusCode, 423);
-  assert.deepEqual(reveal.json(), expected);
+  assert.deepEqual(reveal.json(), {
+    error: "This entry is blocked. It can be turned off from Tue, Dec 1, 2026, 20:00 EST.",
+  } satisfies ErrorResponse);
   assert.equal(reveal.body.includes("hunter2"), false);
+  const edit = await app.inject({
+    method: "PATCH",
+    url: `/api/entries/${entry.id}`,
+    payload: { text: "changed" },
+  });
+  assert.equal(edit.statusCode, 423);
+  assert.equal(edit.json<ErrorResponse>().changesAt, undefined);
 
+  // What the lock refuses says when the entry unlocks.
   for (const [method, url, payload] of [
-    ["PATCH", `/api/entries/${entry.id}`, { text: "changed" }],
     ["DELETE", `/api/entries/${entry.id}`, undefined],
-    ["POST", `/api/entries/${entry.id}/lock/off`, undefined],
+    ["POST", `/api/entries/${entry.id}/off`, undefined],
     ["PUT", `/api/entries/${entry.id}/lock`, { lock: { type: "none" } }],
+    ["PUT", `/api/entries/${entry.id}/schedule`, { schedule: { type: "weekly", blocks: [] } }],
   ] as const) {
     const res = await app.inject({ method, url, payload });
     assert.equal(res.statusCode, 423, `${method} ${url}`);
-    assert.equal(res.json<ErrorResponse>().unlocksAt, expected.unlocksAt, `${method} ${url}`);
+    assert.equal(res.json<ErrorResponse>().changesAt, "2026-12-02T01:00:00.000Z", `${method} ${url}`);
   }
 
   const renamed = await app.inject({
@@ -208,17 +224,69 @@ test("a locked entry refuses reveal, edit and delete with a 423 that says when i
   });
   assert.equal(renamed.statusCode, 200);
 
-  // Inside the window the lock can be turned off, and it stays off.
+  // In the unlocked hours the entry can be turned off, and it stays off.
   clock = Date.parse("2026-12-01T21:00-05:00");
-  const off = await app.inject({ method: "POST", url: `/api/entries/${entry.id}/lock/off` });
+  const off = await app.inject({ method: "POST", url: `/api/entries/${entry.id}/off` });
   assert.equal(off.statusCode, 200, off.body);
   assert.equal(off.json<EntrySummary>().status.on, false);
   clock = Date.parse("2026-12-02T12:00-05:00");
   const revealed = await app.inject({ method: "POST", url: `/api/entries/${entry.id}/reveal` });
   assert.equal(revealed.json<RevealedEntry>().text, "hunter2");
 
-  const on = await app.inject({ method: "POST", url: `/api/entries/${entry.id}/lock/on` });
-  assert.equal(on.json<EntrySummary>().status.unlocked, false);
+  const on = await app.inject({ method: "POST", url: `/api/entries/${entry.id}/on` });
+  assert.equal(on.json<EntrySummary>().status.blocked, true);
+});
+
+test("a weekly schedule blocks the text in its blocks, and can only gain blocked time while locked", async () => {
+  const daytime: Schedule = { type: "weekly", blocks: [{ days: [2], start: "09:00", end: "17:00" }] };
+  const entry = await createEntry("Bank", "hunter2", { type: "randomText", words: 3 }, daytime);
+  assert.deepEqual(entry.schedule, daytime);
+  const reveal = () => app.inject({ method: "POST", url: `/api/entries/${entry.id}/reveal` });
+  const setSchedule = (schedule: unknown) =>
+    app.inject({ method: "PUT", url: `/api/entries/${entry.id}/schedule`, payload: { schedule } });
+
+  const blocked = await reveal();
+  assert.equal(blocked.statusCode, 423);
+  assert.deepEqual(blocked.json(), {
+    error: "This entry is blocked. The block ends Tue, Dec 1, 2026, 17:00 EST.",
+    changesAt: "2026-12-01T22:00:00.000Z",
+  } satisfies ErrorResponse);
+
+  // Between blocks the text is out, and the entry is still locked.
+  clock = Date.parse("2026-12-01T18:00-05:00");
+  assert.equal((await reveal()).json<RevealedEntry>().text, "hunter2");
+  const deleted = await app.inject({ method: "DELETE", url: `/api/entries/${entry.id}` });
+  assert.equal(deleted.statusCode, 423);
+
+  const fewer = await setSchedule({ type: "weekly", blocks: [{ days: [2], start: "09:00", end: "12:00" }] });
+  assert.equal(fewer.statusCode, 423);
+  assert.match(fewer.json<ErrorResponse>().error, /blocked time can only be added, not removed/);
+
+  const more = await setSchedule({
+    type: "weekly",
+    blocks: [{ days: [2, 1, 2], start: "09:00", end: "19:00" }],
+  });
+  assert.equal(more.statusCode, 200, more.body);
+  assert.deepEqual(more.json<EntrySummary>().schedule, {
+    type: "weekly",
+    blocks: [{ days: [1, 2], start: "09:00", end: "19:00" }],
+  });
+  assert.equal(more.json<EntrySummary>().status.blocked, true);
+  assert.equal((await reveal()).statusCode, 423);
+
+  const always = await setSchedule({ type: "always" });
+  assert.deepEqual(always.json<EntrySummary>().schedule, { type: "always" });
+
+  // With no lock, an entry's schedule is free to change, and does not turn it on.
+  const free = await createEntry("Notes", "x", undefined, daytime);
+  assert.equal(free.status.on, false);
+  const cleared = await app.inject({
+    method: "PUT",
+    url: `/api/entries/${free.id}/schedule`,
+    payload: { schedule: { type: "weekly", blocks: [] } },
+  });
+  assert.equal(cleared.statusCode, 200, cleared.body);
+  assert.equal(cleared.json<EntrySummary>().status.on, false);
 });
 
 test("a lock can be tightened while locked, and loosened only while unlocked", async () => {
@@ -238,54 +306,77 @@ test("a lock can be tightened while locked, and loosened only while unlocked", a
   clock = Date.parse("2026-12-20T14:00:00.000Z");
   const removed = await setLock({ type: "none" });
   assert.equal(removed.statusCode, 200, removed.body);
-  assert.equal(removed.json<EntrySummary>().status.unlocked, true);
+  assert.deepEqual(removed.json<EntrySummary>().status, {
+    on: false,
+    blocked: false,
+    locked: false,
+    canTurnOff: false,
+    canTurnOn: true,
+  });
 
   // A passed date has nothing to turn back on.
   const passed = await createEntry("Old", "x", until("2026-12-21T14:00:00.000Z"));
   clock = Date.parse("2026-12-22T00:00:00.000Z");
-  const on = await app.inject({ method: "POST", url: `/api/entries/${passed.id}/lock/on` });
+  const on = await app.inject({ method: "POST", url: `/api/entries/${passed.id}/on` });
   assert.equal(on.statusCode, 409);
 });
 
-test("rejects malformed or impossible locks with a 400 and changes nothing", async () => {
-  const cases: [unknown, RegExp][] = [
-    [{ type: "forever" }, /lock type must be/],
-    ["schedule", /must be object/],
-    [{ type: "schedule", windows: [] }, /at least one window/],
-    [{ type: "until", until: "2026-11-01T00:00:00Z" }, /must be in the future/],
+test("rejects malformed or impossible locks and schedules with a 400 and changes nothing", async () => {
+  const range = { type: "timeRange", mode: "lock", days: [1], start: "09:00", end: "17:00" };
+  const cases: [object, RegExp][] = [
+    [{ lock: { type: "forever" } }, /lock type must be/],
+    [{ lock: "timeRange" }, /must be object/],
+    // The lock type from before schedules existed.
+    [{ lock: { type: "schedule", windows: [{ days: [1], start: "09:00", end: "17:00" }] } }, /lock type must be/],
+    [{ lock: { ...range, mode: "sometimes" } }, /needs a mode/],
+    [{ lock: { ...range, days: [0, 1, 2, 3, 4, 5, 6], end: "09:00" } }, /no unlocked hours/],
+    [{ lock: { type: "until", until: "2026-11-01T00:00:00Z" } }, /must be in the future/],
+    [{ schedule: "weekly" }, /must be object/],
+    [{ schedule: { type: "weekly" } }, /needs a list of blocks/],
+    [{ schedule: { type: "weekly", blocks: [{ days: [9], start: "09:00", end: "10:00" }] } }, /Block 1 needs at least one day/],
+    // A good lock does not carry a bad schedule in, or the other way round.
+    [{ lock: range, schedule: { type: "sometimes" } }, /schedule type must be/],
+    [{ lock: { type: "forever" }, schedule: { type: "always" } }, /lock type must be/],
   ];
-  for (const [lock, message] of cases) {
+  for (const [settings, message] of cases) {
     const res = await app.inject({
       method: "POST",
       url: "/api/entries",
-      payload: { name: "Bank", text: "x", lock },
+      payload: { name: "Bank", text: "x", ...settings },
     });
-    assert.equal(res.statusCode, 400, JSON.stringify(lock));
-    assert.match(res.json<ErrorResponse>().error, message, JSON.stringify(lock));
+    assert.equal(res.statusCode, 400, JSON.stringify(settings));
+    assert.match(res.json<ErrorResponse>().error, message, JSON.stringify(settings));
   }
   assert.equal(db.prepare("SELECT count(*) AS n FROM entries").get()?.n, 0);
 
   const { id } = await createEntry("Bank", "x");
-  const res = await app.inject({
+  const badLock = await app.inject({
     method: "PUT",
     url: `/api/entries/${id}/lock`,
-    payload: { lock: { type: "schedule", windows: [{ days: [9], start: "09:00", end: "10:00" }] } },
+    payload: { lock: { ...range, days: [9] } },
   });
-  assert.equal(res.statusCode, 400);
-  assert.match(res.json<ErrorResponse>().error, /Window 1 needs at least one day/);
+  assert.equal(badLock.statusCode, 400);
+  assert.match(badLock.json<ErrorResponse>().error, /The time range needs at least one day/);
+  for (const payload of [{}, { schedule: { type: "weekly", blocks: [{ ...range }] } }, { lock: { type: "none" } }]) {
+    const badSchedule = await app.inject({ method: "PUT", url: `/api/entries/${id}/schedule`, payload });
+    assert.equal(badSchedule.statusCode, 400, JSON.stringify(payload));
+  }
+  const list = await app.inject({ method: "GET", url: "/api/entries" });
+  const [unchanged] = list.json<ListEntriesResponse>().entries;
+  assert.deepEqual([unchanged?.lock, unchanged?.schedule], [{ type: "none" }, { type: "always" }]);
 });
 
-test("a random text lock turns off with the words of its current challenge", async () => {
+test("an entry with a random text lock turns off with the words of its current challenge", async () => {
   const entry = await createEntry("Bank", "hunter2", { type: "randomText", words: 5 });
   const url = `/api/entries/${entry.id}`;
   const challenge = () => app.inject({ method: "POST", url: `${url}/lock/challenge` });
   const turnOff = (payload?: object) =>
-    app.inject({ method: "POST", url: `${url}/lock/off`, ...(payload && { payload }) });
+    app.inject({ method: "POST", url: `${url}/off`, ...(payload && { payload }) });
 
   const reveal = await app.inject({ method: "POST", url: `${url}/reveal` });
   assert.equal(reveal.statusCode, 423);
   assert.deepEqual(reveal.json(), {
-    error: "This entry is locked. Typing 5 random words turns the lock off.",
+    error: "This entry is blocked. Typing 5 random words turns it off.",
   } satisfies ErrorResponse);
 
   const first = await challenge();
@@ -308,7 +399,7 @@ test("a random text lock turns off with the words of its current challenge", asy
   const revealed = await app.inject({ method: "POST", url: `${url}/reveal` });
   assert.equal(revealed.json<RevealedEntry>().text, "hunter2");
 
-  // Only a random text lock that is on has words to type.
+  // Only an entry that is on with a random text lock has words to type.
   assert.equal((await challenge()).statusCode, 409);
   const other = await createEntry("Other", "x");
   const noWords = await app.inject({ method: "POST", url: `/api/entries/${other.id}/lock/challenge` });
@@ -318,7 +409,7 @@ test("a random text lock turns off with the words of its current challenge", asy
   assert.equal(tooLong.statusCode, 400);
 });
 
-test("a delay lock turns off when its wait ends, which moving the system clock does not hasten", async () => {
+test("an entry with a delay lock turns off when its wait ends, which moving the system clock does not hasten", async () => {
   const entry = await createEntry("Bank", "hunter2", { type: "delay", minutes: 90 });
   const reveal = () => app.inject({ method: "POST", url: `/api/entries/${entry.id}/reveal` });
 
@@ -326,17 +417,19 @@ test("a delay lock turns off when its wait ends, which moving the system clock d
   assert.equal(before.statusCode, 423);
   assert.equal(
     before.json<ErrorResponse>().error,
-    "This entry is locked. Asking to turn the lock off starts a wait of 1 hour 30 minutes.",
+    "This entry is blocked. Asking to turn it off starts a wait of 1 hour 30 minutes.",
   );
 
-  const started = await app.inject({ method: "POST", url: `/api/entries/${entry.id}/lock/off` });
+  const started = await app.inject({ method: "POST", url: `/api/entries/${entry.id}/off` });
   assert.equal(started.statusCode, 200, started.body);
   assert.deepEqual(started.json<EntrySummary>().status, {
     on: true,
-    unlocked: false,
+    blocked: true,
+    locked: true,
     canTurnOff: false,
     canTurnOn: false,
-    changesAt: "2026-12-01T18:30:00.000Z",
+    blockChangesAt: "2026-12-01T18:30:00.000Z",
+    lockChangesAt: "2026-12-01T18:30:00.000Z",
   });
 
   clock = Date.parse("2026-12-31T12:00-05:00");
@@ -344,8 +437,8 @@ test("a delay lock turns off when its wait ends, which moving the system clock d
   const early = await reveal();
   assert.equal(early.statusCode, 423);
   assert.deepEqual(early.json(), {
-    error: "This entry is locked. The wait ends Thu, Dec 31, 2026, 12:01 EST.",
-    unlocksAt: "2026-12-31T17:01:00.000Z",
+    error: "This entry is blocked. The wait ends Thu, Dec 31, 2026, 12:01 EST.",
+    changesAt: "2026-12-31T17:01:00.000Z",
   } satisfies ErrorResponse);
 
   monotonic += MINUTE;

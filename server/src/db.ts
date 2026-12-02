@@ -26,6 +26,11 @@ const MIGRATIONS: readonly string[] = [
   // here leaves the entry undecryptable rather than unlocked.
   `ALTER TABLE entries ADD COLUMN lock TEXT NOT NULL DEFAULT '{"type":"none"}';
    ALTER TABLE entries ADD COLUMN lock_on INTEGER NOT NULL DEFAULT 0 CHECK (lock_on IN (0, 1));`,
+  // Each entry's schedule, as JSON (locks.ts): when it is blocked while it is
+  // on. It is bound to the ciphertext like the lock. Schedule locks saved
+  // before this are converted once the key is loaded
+  // (EntryStore.convertScheduleLocks).
+  `ALTER TABLE entries ADD COLUMN schedule TEXT NOT NULL DEFAULT '{"type":"always"}'`,
 ];
 
 /** Opens (creating if needed) the SQLite database in `dataDir` and brings its schema up to date. */
