@@ -1,8 +1,8 @@
 /*
- * Colour carries one meaning on this page: the state of a lock. Blue (--ice)
- * is locked, amber (--warm) is a lock that is on but lets the entry out for
- * now, and everything else stays neutral. Fonts are the system's own, so the
- * page fetches nothing.
+ * Colour carries one meaning on this page: the state of an entry. Blue
+ * (--ice) is blocked, amber (--warm) is an entry that is on but lets its text
+ * out for now, and everything else stays neutral. Fonts are the system's own,
+ * so the page fetches nothing.
  */
 :root {
   color-scheme: light dark;
@@ -162,11 +162,12 @@ select {
     opacity 0.12s;
 }
 
-.btn:hover:enabled {
+/* A filled button keeps its fill, and dims instead. */
+.btn:hover:not(:disabled, [aria-disabled="true"]):not(.primary, .danger) {
   background: var(--inset);
 }
 
-.btn:disabled {
+.btn:is(:disabled, [aria-disabled="true"]) {
   opacity: 0.5;
   cursor: default;
 }
@@ -183,9 +184,16 @@ select {
   color: var(--surface);
 }
 
-.btn.primary:hover:enabled,
-.btn.danger:hover:enabled {
+.btn.primary:hover:not(:disabled, [aria-disabled="true"]),
+.btn.danger:hover:not(:disabled, [aria-disabled="true"]) {
   opacity: 0.86;
+}
+
+/* A square button that shows only an icon; its name is in aria-label and title. */
+.btn.icon-only {
+  justify-content: center;
+  width: 2rem;
+  padding: 0;
 }
 
 .btn.ghost {
@@ -194,7 +202,7 @@ select {
   color: var(--ink-2);
 }
 
-.btn.ghost:hover:enabled {
+.btn.ghost:hover:not(:disabled, [aria-disabled="true"]) {
   background: color-mix(in srgb, var(--ink) 7%, transparent);
   color: var(--ink);
 }
@@ -410,6 +418,47 @@ legend {
   height: 0.875rem;
 }
 
+/* On or off. Its colour is the entry's state, as the pill's is. */
+.switch {
+  flex: none;
+  position: relative;
+  width: 2.375rem;
+  height: 1.375rem;
+  margin-top: 0.125rem;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--line-strong);
+  cursor: pointer;
+  transition: background-color 0.2s;
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 0.125rem;
+  left: 0.125rem;
+  width: 1.125rem;
+  height: 1.125rem;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.3);
+  transition: translate 0.2s;
+}
+
+.switch[aria-checked="true"] {
+  background: var(--state-fill);
+}
+
+.switch[aria-checked="true"]::after {
+  translate: 1rem 0;
+}
+
+.switch:is(:disabled, [aria-disabled="true"]) {
+  opacity: 0.55;
+  cursor: default;
+}
+
 .menu {
   position: relative;
 }
@@ -460,7 +509,7 @@ legend {
   cursor: pointer;
 }
 
-.menu-items button:hover:enabled {
+.menu-items button:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--inset);
 }
 
@@ -468,12 +517,55 @@ legend {
   color: var(--danger);
 }
 
-.menu-items button:disabled {
+.menu-items button:is(:disabled, [aria-disabled="true"]) {
   color: var(--ink-3);
   cursor: default;
 }
 
-/* The lock: its state, what it is waiting for, and what can be done to it. */
+/* The schedule and the lock in a few words, each a button that opens its dialog. */
+
+.settings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.setting {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4375rem;
+  min-height: 2rem;
+  padding: 0.25rem 0.75rem 0.25rem 0.625rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: none;
+  font-size: 0.8125rem;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s;
+}
+
+.setting:hover:not(:disabled, [aria-disabled="true"]) {
+  border-color: var(--line-strong);
+  background: var(--inset);
+}
+
+.setting:is(:disabled, [aria-disabled="true"]) {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.setting .icon {
+  width: 0.875rem;
+  height: 0.875rem;
+  color: var(--ink-3);
+}
+
+.setting b {
+  font-weight: 600;
+}
+
+/* The state: what the text and the lock are waiting for. */
 
 .lock-zone {
   display: grid;
@@ -489,13 +581,9 @@ legend {
 
 .readout {
   display: grid;
-  grid-template-columns: 1fr auto;
-  align-items: end;
-  column-gap: 0.75rem;
 }
 
 .label {
-  grid-column: 1 / -1;
   font-size: 0.8125rem;
   font-weight: 600;
   color: var(--state);
@@ -505,12 +593,6 @@ legend {
   font: 600 1.4375rem / 1.25 var(--mono);
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.03em;
-}
-
-.at {
-  padding-bottom: 0.1875rem;
-  font-size: 0.8125rem;
-  color: var(--ink-2);
 }
 
 .statement {
@@ -608,14 +690,12 @@ legend {
 }
 
 .edit,
-.lock-form,
 .challenge,
 .confirm {
   display: grid;
   gap: 0.75rem;
 }
 
-.lock-form,
 .challenge,
 .confirm {
   padding: 0.875rem;
@@ -628,25 +708,120 @@ legend {
   background: var(--danger-bg);
 }
 
-/* Lock editor */
+/* Dialogs */
 
-.lock-editor,
-.lock-settings {
+/* The page behind an open dialog stays where it is. */
+html:has(dialog[open]) {
+  overflow: hidden;
+}
+
+.modal {
+  width: min(38rem, calc(100vw - 2rem));
+  max-width: none;
+  max-height: calc(100dvh - 2rem);
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-raised);
+  overflow: hidden;
+}
+
+.modal.wide {
+  width: min(58rem, calc(100vw - 2rem));
+}
+
+.modal::backdrop {
+  background: rgb(9 13 18 / 0.55);
+}
+
+/* The title and the buttons stay put while the fields between them scroll. */
+.modal-box {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: calc(100dvh - 2rem - 2px);
+}
+
+.modal-title {
+  padding: 1rem 1.25rem;
+  border-bottom: 1px solid var(--line);
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.modal-body {
+  display: grid;
+  align-content: start;
+  gap: 0.875rem;
+  padding: 1.25rem;
+  overflow-y: auto;
+}
+
+/* What a lock stops the owner doing, in the dialog before turning an entry on. */
+.lock-terms {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+.modal-foot {
   display: grid;
   gap: 0.75rem;
+  padding: 0.875rem 1.25rem;
+  border-top: 1px solid var(--line);
 }
 
-.lock-editor legend {
-  margin-bottom: 0.375rem;
+/* A tab for each lock type. */
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  border-radius: 10px;
+  background: var(--inset);
 }
 
-.lock-types {
+.tab {
+  flex: 1 0 auto;
+  height: 2rem;
+  padding: 0 0.75rem;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: none;
+  color: var(--ink-2);
+  font-size: 0.875rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tab:hover:enabled {
+  color: var(--ink);
+}
+
+.tab[aria-selected="true"] {
+  border-color: var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: var(--shadow);
+}
+
+.tab:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* A choice between a few things, each with a line about what it does. */
+.choices {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.5rem;
 }
 
-.lock-type {
+.choice {
   position: relative;
   display: grid;
   align-content: start;
@@ -658,7 +833,7 @@ legend {
 
 /* The radio or checkbox covers its label and takes the clicks; the label
    draws its state. */
-.lock-type input,
+.choice input,
 .day input {
   position: absolute;
   inset: 0;
@@ -669,29 +844,32 @@ legend {
   cursor: pointer;
 }
 
-.lock-type:has(:checked) {
+.choice:has(:checked) {
   border-color: var(--ink);
   box-shadow: inset 0 0 0 1px var(--ink);
 }
 
-.lock-type:has(:focus-visible),
+.choice:has(:focus-visible),
 .day :focus-visible + span {
   outline: 2px solid var(--ice);
   outline-offset: 2px;
 }
 
-.lock-type b {
+.choice b {
   font-size: 0.875rem;
   font-weight: 600;
 }
 
-.lock-type small {
+.choice small {
   font-size: 0.78125rem;
   line-height: 1.35;
   color: var(--ink-2);
 }
 
+/* The settings of one lock type. */
 .lock-settings {
+  display: grid;
+  gap: 0.75rem;
   padding: 0.875rem;
   border-radius: 10px;
   background: var(--inset);
@@ -747,6 +925,163 @@ legend {
   margin-bottom: 0.125rem;
 }
 
+/* The week grid of the schedule dialog: a column for each day, midnight at the top. */
+
+.week-grid {
+  /* As tall as the window has room for, so that a whole day shows at once. */
+  --hour: clamp(0.875rem, calc((100dvh - 31rem) / 24), 1.5rem);
+  display: grid;
+  grid-template-columns: 2.75rem repeat(7, minmax(0, 1fr));
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.grid-head {
+  padding-bottom: 0.375rem;
+  font: 500 0.6875rem / 1 var(--mono);
+  letter-spacing: 0.06em;
+  text-align: center;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.grid-head.is-today {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.grid-hours,
+.grid-day {
+  position: relative;
+  height: calc(24 * var(--hour));
+}
+
+.grid-hours span {
+  position: absolute;
+  right: 0.5rem;
+  translate: 0 -50%;
+  font: 500 0.625rem / 1 var(--mono);
+  color: var(--ink-3);
+}
+
+.grid-day {
+  border: solid var(--line-strong);
+  border-width: 1px 0 1px 1px;
+  /* A line under each hour. */
+  background: linear-gradient(to bottom, transparent calc(100% - 1px), var(--line) calc(100% - 1px))
+    0 0 / 100% calc(100% / 24);
+  cursor: crosshair;
+  /* A drag draws a block instead of scrolling the page. */
+  touch-action: none;
+}
+
+.grid-day:last-child {
+  border-right-width: 1px;
+}
+
+.week-grid.is-dragging .grid-day {
+  cursor: ns-resize;
+}
+
+/* Blocked time, in the colour of a blocked entry. */
+.grid-block {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  min-height: 3px;
+  border: 1px solid var(--ice);
+  border-radius: 5px;
+  background: var(--ice-bg);
+  color: var(--ice);
+  font: 600 0.625rem / 1 var(--mono);
+  overflow: hidden;
+  cursor: default;
+}
+
+.grid-block.is-selected {
+  background: var(--ice);
+  color: var(--surface);
+}
+
+.grid-block.is-drawing {
+  opacity: 0.75;
+  pointer-events: none;
+}
+
+.grid-block:focus-visible {
+  outline-offset: 1px;
+}
+
+.grid-block-label {
+  position: absolute;
+  top: 0.125rem;
+  left: 0.25rem;
+  right: 0.25rem;
+  overflow: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* Room for the delete button. */
+.grid-block.is-selected .grid-block-label {
+  right: 1rem;
+}
+
+/* A block's top and bottom edges, which resize it. On a short block each
+   takes half, so that neither covers the other. */
+.grid-edge {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: min(6px, 50%);
+  cursor: ns-resize;
+}
+
+.grid-edge[data-edge="start"] {
+  top: 0;
+}
+
+.grid-edge[data-edge="end"] {
+  bottom: 0;
+}
+
+.grid-remove {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 0.875rem;
+  height: 0.875rem;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.grid-remove:hover {
+  background: color-mix(in srgb, var(--surface) 30%, transparent);
+}
+
+.grid-remove .icon {
+  width: 0.625rem;
+  height: 0.625rem;
+  stroke-width: 2;
+}
+
+/* The mark for now. */
+.grid-now {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  margin-top: -1px;
+  background: var(--ink);
+  pointer-events: none;
+}
+
 /* Typing challenge */
 
 .challenge-words {
@@ -790,18 +1125,11 @@ legend {
   font-weight: 600;
 }
 
-/* Too narrow for five lock types in a row: two rows of two under the first. */
-@media (max-width: 44rem) {
-  .lock-types {
-    grid-template-columns: repeat(2, 1fr);
-  }
-
-  .lock-type:first-child {
-    grid-column: 1 / -1;
-  }
-}
-
 @media (max-width: 30rem) {
+  .choices {
+    grid-template-columns: 1fr;
+  }
+
   .readout {
     grid-template-columns: 1fr;
   }

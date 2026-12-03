@@ -1,4 +1,3 @@
-import { useId } from "react";
 import {
   DELAY_MAX_MINUTES,
   instantToZonedDateTime,
@@ -9,7 +8,8 @@ import {
   type LockType,
   type TimeRangeLock,
 } from "@coldbox/shared";
-import { WEEK_ORDER, WeekStrip } from "./WeekStrip";
+import { WEEK_ORDER } from "./week";
+import { WeekStrip } from "./WeekStrip";
 
 type DelayUnit = "minutes" | "hours" | "days";
 
@@ -34,15 +34,6 @@ export const LOCK_TYPE_LABELS: Record<LockType, string> = {
   until: "Until a date",
   randomText: "Random text",
   delay: "Delay",
-};
-
-/** What each lock does, in a line, for choosing between them. */
-const TYPE_HINTS: Record<LockType, string> = {
-  none: "Always available.",
-  timeRange: "Turn off only in set hours.",
-  until: "Sealed until then.",
-  randomText: "Type random words to open.",
-  delay: "Ask, then wait.",
 };
 
 export function draftFromLock(lock: Lock, timeZone: string): LockDraft {
@@ -88,7 +79,8 @@ export function lockFromDraft(draft: LockDraft, timeZone: string): Lock {
   }
 }
 
-function emptyDraft(type: LockType, timeZone: string): LockDraft {
+/** A lock of `type` to start editing from. */
+export function emptyDraft(type: LockType, timeZone: string): LockDraft {
   switch (type) {
     case "none":
       return { type: "none" };
@@ -113,30 +105,15 @@ interface Props {
   timeZone: string;
 }
 
+/** The settings of a lock of the draft's type. Choosing the type is the lock dialog's part. */
 export function LockEditor({ draft, onChange, timeZone }: Props) {
-  // Several editors can be on the page, and each needs its own radio group.
-  const typeName = useId();
-
   return (
-    <div className="lock-editor">
-      <fieldset>
-        <legend>Lock</legend>
-        <div className="lock-types">
-          {(Object.keys(LOCK_TYPE_LABELS) as LockType[]).map((type) => (
-            <label key={type} className="lock-type">
-              <input
-                type="radio"
-                name={typeName}
-                value={type}
-                checked={draft.type === type}
-                onChange={() => onChange(emptyDraft(type, timeZone))}
-              />
-              <b>{LOCK_TYPE_LABELS[type]}</b>
-              <small>{TYPE_HINTS[type]}</small>
-            </label>
-          ))}
+    <>
+      {draft.type === "none" && (
+        <div className="lock-settings">
+          <p className="hint">With no lock, the entry can be turned off at any time.</p>
         </div>
-      </fieldset>
+      )}
 
       {draft.type === "timeRange" && (
         <div className="lock-settings">
@@ -284,6 +261,6 @@ export function LockEditor({ draft, onChange, timeZone }: Props) {
           </p>
         </div>
       )}
-    </div>
+    </>
   );
 }

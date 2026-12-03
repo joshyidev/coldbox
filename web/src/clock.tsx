@@ -1,6 +1,4 @@
 import { useEffect, useState } from "react";
-import { instantToZonedDateTime } from "@coldbox/shared";
-import { formatTime } from "./api";
 
 /** The current time, read again every `intervalMs`. */
 export function useNow(intervalMs: number): number {
@@ -55,53 +53,4 @@ export function WaitBar({ endsAt, minutes }: { endsAt: number; minutes: number }
       <i style={{ width: `${Math.min(1, Math.max(0, done)) * 100}%` }} />
     </div>
   );
-}
-
-/**
- * A coming time in the server's time zone, with today and tomorrow named:
- * "Today, 6:00 PM EST", or else as `formatTime` gives it.
- */
-export function formatWhen(iso: string, timeZone: string, now: number): string {
-  const t = Date.parse(iso);
-  const dateOf = (instant: number) => instantToZonedDateTime(instant, timeZone).slice(0, 10);
-  const day =
-    dateOf(t) === dateOf(now)
-      ? "Today"
-      : dateOf(t) === dateOf(now + 24 * 60 * 60_000)
-        ? "Tomorrow"
-        : null;
-  if (day === null) return formatTime(iso, timeZone);
-  const time = new Date(t).toLocaleTimeString(undefined, {
-    timeZone,
-    hour: "numeric",
-    minute: "2-digit",
-    timeZoneName: "short",
-  });
-  return `${day}, ${time}`;
-}
-
-const AGO_UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
-  ["day", 24 * 60 * 60_000],
-  ["hour", 60 * 60_000],
-  ["minute", 60_000],
-];
-
-/** A past time against now: "3 days ago", "yesterday", or a date once it is weeks old. */
-export function formatAgo(iso: string, now: number): string {
-  const t = Date.parse(iso);
-  const age = now - t;
-  if (age < 60_000) return "just now";
-  if (age >= 28 * 24 * 60 * 60_000) {
-    const sameYear = new Date(t).getFullYear() === new Date(now).getFullYear();
-    return new Date(t).toLocaleDateString(undefined, {
-      month: "short",
-      day: "numeric",
-      ...(!sameYear && { year: "numeric" }),
-    });
-  }
-  const relative = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
-  for (const [unit, size] of AGO_UNITS) {
-    if (age >= size) return relative.format(-Math.floor(age / size), unit);
-  }
-  return "just now";
 }

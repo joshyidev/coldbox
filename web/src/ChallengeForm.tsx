@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type SyntheticEvent } from "react";
 import { CHALLENGE_ANSWER_MAX_LENGTH } from "@coldbox/shared";
+import { unavailableWhen } from "./unavailable";
 
 interface Props {
   /** The words to type, as the server sent them. */
@@ -83,7 +84,7 @@ export function ChallengeForm({ words, busy, onSubmit, onCancel }: Props) {
         <button type="button" className="btn ghost" onClick={onCancel}>
           Cancel
         </button>
-        <button type="submit" className="btn primary" disabled={busy}>
+        <button type="submit" className="btn primary" {...unavailableWhen(busy)}>
           Turn off
         </button>
       </div>

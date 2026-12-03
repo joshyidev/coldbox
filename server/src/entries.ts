@@ -149,8 +149,8 @@ export class EntryStore {
   }
 
   /**
-   * Adds an entry, which is allowed at any time. It starts on if it is given
-   * a lock other than none, and off otherwise.
+   * Adds an entry, which is allowed at any time. It starts off, whatever its
+   * lock.
    */
   create(
     name: string,
@@ -249,9 +249,9 @@ export class EntryStore {
   }
 
   /**
-   * Sets a new lock or changes the current one's settings. Any lock other
-   * than none also turns the entry on. While the entry is locked, only a
-   * tighter lock of the same type is accepted.
+   * Sets a new lock or changes the current one's settings, leaving the entry
+   * on or off as it was. While the entry is locked, only a tighter lock of
+   * the same type is accepted.
    */
   setLock(id: string, lock: Lock): EntrySummary | undefined {
     return this.#changeLock(id, { type: "setLock", lock });

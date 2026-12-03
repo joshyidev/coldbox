@@ -58,6 +58,14 @@ async function createEntry(
   return res.json<EntrySummary>();
 }
 
+/** Adds an entry and turns it on, as its owner would to put its lock in force. */
+async function createOn(...args: Parameters<typeof createEntry>): Promise<EntrySummary> {
+  const { id } = await createEntry(...args);
+  const res = await app.inject({ method: "POST", url: `/api/entries/${id}/on` });
+  assert.equal(res.statusCode, 200, res.body);
+  return res.json<EntrySummary>();
+}
+
 test("an entry goes through add, list, reveal, edit, rename and delete", async () => {
   const created = await createEntry("Bank", "hunter2");
   assert.equal(created.name, "Bank");
@@ -185,7 +193,7 @@ test("unknown API routes get a JSON 404", async () => {
 test("a blocked and locked entry refuses with a 423 that says what it is waiting for", async () => {
   // Locked except on Tuesdays from 20:00 to 22:00, and blocked at all times.
   const lock: Lock = { type: "timeRange", mode: "unlock", days: [2], start: "20:00", end: "22:00" };
-  const entry = await createEntry("Bank", "hunter2", lock);
+  const entry = await createOn("Bank", "hunter2", lock);
   assert.deepEqual(entry.lock, lock);
   assert.deepEqual(entry.schedule, { type: "always" });
   assert.deepEqual([entry.status.blocked, entry.status.locked], [true, true]);
@@ -239,7 +247,7 @@ test("a blocked and locked entry refuses with a 423 that says what it is waiting
 
 test("a weekly schedule blocks the text in its blocks, and can only gain blocked time while locked", async () => {
   const daytime: Schedule = { type: "weekly", blocks: [{ days: [2], start: "09:00", end: "17:00" }] };
-  const entry = await createEntry("Bank", "hunter2", { type: "randomText", words: 3 }, daytime);
+  const entry = await createOn("Bank", "hunter2", { type: "randomText", words: 3 }, daytime);
   assert.deepEqual(entry.schedule, daytime);
   const reveal = () => app.inject({ method: "POST", url: `/api/entries/${entry.id}/reveal` });
   const setSchedule = (schedule: unknown) =>
@@ -289,9 +297,28 @@ test("a weekly schedule blocks the text in its blocks, and can only gain blocked
   assert.equal(cleared.json<EntrySummary>().status.on, false);
 });
 
+test("a new entry starts off whatever its lock, and saving a lock leaves it on or off", async () => {
+  const entry = await createEntry("Bank", "hunter2", { type: "delay", minutes: 60 });
+  assert.equal(entry.status.on, false);
+  const setLock = (lock: Lock) =>
+    app.inject({ method: "PUT", url: `/api/entries/${entry.id}/lock`, payload: { lock } });
+
+  const changed = await setLock({ type: "randomText", words: 4 });
+  assert.equal(changed.statusCode, 200, changed.body);
+  assert.equal(changed.json<EntrySummary>().status.on, false);
+
+  await app.inject({ method: "POST", url: `/api/entries/${entry.id}/on` });
+  const tightened = await setLock({ type: "randomText", words: 6 });
+  assert.equal(tightened.statusCode, 200, tightened.body);
+  assert.deepEqual(
+    [tightened.json<EntrySummary>().status.on, tightened.json<EntrySummary>().status.locked],
+    [true, true],
+  );
+});
+
 test("a lock can be tightened while locked, and loosened only while unlocked", async () => {
   const until = (iso: string): Lock => ({ type: "until", until: iso });
-  const entry = await createEntry("Bank", "hunter2", until("2026-12-10T14:00:00.000Z"));
+  const entry = await createOn("Bank", "hunter2", until("2026-12-10T14:00:00.000Z"));
   const setLock = (lock: Lock) =>
     app.inject({ method: "PUT", url: `/api/entries/${entry.id}/lock`, payload: { lock } });
 
@@ -367,7 +394,7 @@ test("rejects malformed or impossible locks and schedules with a 400 and changes
 });
 
 test("an entry with a random text lock turns off with the words of its current challenge", async () => {
-  const entry = await createEntry("Bank", "hunter2", { type: "randomText", words: 5 });
+  const entry = await createOn("Bank", "hunter2", { type: "randomText", words: 5 });
   const url = `/api/entries/${entry.id}`;
   const challenge = () => app.inject({ method: "POST", url: `${url}/lock/challenge` });
   const turnOff = (payload?: object) =>
@@ -410,7 +437,7 @@ test("an entry with a random text lock turns off with the words of its current c
 });
 
 test("an entry with a delay lock turns off when its wait ends, which moving the system clock does not hasten", async () => {
-  const entry = await createEntry("Bank", "hunter2", { type: "delay", minutes: 90 });
+  const entry = await createOn("Bank", "hunter2", { type: "delay", minutes: 90 });
   const reveal = () => app.inject({ method: "POST", url: `/api/entries/${entry.id}/reveal` });
 
   const before = await reveal();

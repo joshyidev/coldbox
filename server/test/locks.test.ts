@@ -381,14 +381,12 @@ test("access table: Add an entry, at any time and with any lock and schedule", (
   for (const lock of locks) {
     for (const clock of [NOON, at("2026-12-01T21:00-05:00"), at("2026-12-09T09:00-05:00")]) {
       for (const schedule of [ALWAYS, blocks(["09:00", "17:00"]), blocks()]) {
-        // A new entry is its schedule set, then its lock, from NO_LOCK.
+        // A new entry is its schedule set, then its lock, from NO_LOCK. It
+        // starts off, whatever its lock.
         const scheduled = decide(NO_LOCK, { type: "setSchedule", schedule }, clock);
         assert.deepEqual(scheduled, { allowed: true, state: { schedule, lock: NONE, on: false } });
         const decision = decide(allowedState(scheduled), { type: "setLock", lock }, clock);
-        assert.deepEqual(decision, {
-          allowed: true,
-          state: { schedule, lock, on: lock.type !== "none" },
-        });
+        assert.deepEqual(decision, { allowed: true, state: { schedule, lock, on: false } });
       }
     }
   }
@@ -628,14 +626,16 @@ test("an entry with an until-date lock turns off by itself when the date passes"
     lockChangesAt: undefined,
   });
 
-  // Turning it back on needs a new future date.
+  // Turning it back on needs a new future date first.
   const later = at("2026-12-11T09:00-05:00");
   const turnOn = decide(state, { type: "turnOn" }, later);
   assert.equal(turnOn.allowed, false);
   assert.equal(!turnOn.allowed && turnOn.status, 409);
   assert.match(reasonOf(turnOn), /Set a new date in the future/);
-  const relocked = decide(state, { type: "setLock", lock: until("2026-12-24T09:00-05:00") }, later);
-  assert.equal(relocked.allowed && evaluateLock(relocked.state, later).locked, true);
+  const redated = allowedState(decide(state, { type: "setLock", lock: until("2026-12-24T09:00-05:00") }, later));
+  assert.equal(evaluateLock(redated, later).on, false);
+  const relocked = allowedState(decide(redated, { type: "turnOn" }, later));
+  assert.equal(evaluateLock(relocked, later).locked, true);
 });
 
 test("a block ends early when the entry turns off inside it, and never starts after", () => {
@@ -760,12 +760,23 @@ test("turning an entry with a delay lock on, or setting the lock again, cancels 
   assert.equal(evaluateLock(relocked, NOON).locked, true);
 });
 
-test("setting a lock other than none turns the entry on, and nothing else does", () => {
+test("only turning an entry on turns it on: a new lock or schedule leaves it on or off as it was", () => {
   const { schedule, lock } = STATES.rangeOff;
   const same = decide(STATES.rangeOff, { type: "setLock", lock }, NOON);
-  assert.deepEqual(same, { allowed: true, state: { schedule, lock, on: true } });
+  assert.deepEqual(same, { allowed: true, state: STATES.rangeOff });
   const changed = decide(STATES.rangeOff, { type: "setLock", lock: OTHER_TYPE.rangeOff }, NOON);
-  assert.deepEqual(changed, { allowed: true, state: { schedule, lock: OTHER_TYPE.rangeOff, on: true } });
+  assert.deepEqual(changed, { allowed: true, state: { schedule, lock: OTHER_TYPE.rangeOff, on: false } });
+  const changedWhileOn = decide(STATES.rangeUnlocked, { type: "setLock", lock: OTHER_TYPE.rangeUnlocked }, NOON);
+  assert.deepEqual(changedWhileOn, {
+    allowed: true,
+    state: { schedule: STATES.rangeUnlocked.schedule, lock: OTHER_TYPE.rangeUnlocked, on: true },
+  });
+
+  // An entry whose date has passed stays off with a new date, and can then
+  // be turned back on.
+  const newDate = allowedState(decide(STATES.untilPassed, { type: "setLock", lock: STATES.untilLocked.lock }, NOON));
+  assert.deepEqual(newDate, { ...STATES.untilLocked, on: false });
+  assert.deepEqual(allowedState(decide(newDate, { type: "turnOn" }, NOON)), STATES.untilLocked);
 
   // Removing the lock leaves the entry off, or on, as it was.
   const removed = decide(STATES.rangeOff, { type: "setLock", lock: NONE }, NOON);

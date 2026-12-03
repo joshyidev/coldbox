@@ -121,7 +121,7 @@ export function evaluateLock(state: LockState, clock: LockClock): LockEvaluation
       break;
     case "until": {
       // The entry turns off by itself when the date passes, so it is never
-      // turned off by hand. Turning it back on takes a new date (a setLock).
+      // turned off by hand. It can be turned back on once it has a new date.
       const until = Date.parse(lock.until);
       isOn = on && now < until;
       locked = isOn;
@@ -186,8 +186,8 @@ export type EntryAction =
    */
   | { type: "turnOn" }
   /**
-   * Set a new lock or change the current one's settings. Any lock other than
-   * none also turns the entry on.
+   * Set a new lock or change the current one's settings. The entry stays on
+   * or off as it was, and loses any challenge or running wait.
    */
   | { type: "setLock"; lock: Lock }
   /** Set when the entry is blocked. It stays on or off as it was. */
@@ -293,17 +293,13 @@ export function decide(current: LockState, action: EntryAction, clock: LockClock
       if (now.on || now.canTurnOn) return allow({ schedule, lock, on: true });
       // Only an until-date lock whose date has passed cannot be turned on.
       return conflict(
-        "The lock's date has passed. Set a new date in the future to turn the entry back on.",
+        "The lock's date has passed. Set a new date in the future, then turn the entry back on.",
       );
 
     case "setLock": {
       const problem = problemWithNewLock(action.lock, clock);
       if (problem) return { allowed: false, status: 400, reason: problem };
-      const next: LockState = {
-        schedule,
-        lock: action.lock,
-        on: action.lock.type === "none" ? now.on : true,
-      };
+      const next: LockState = { schedule, lock: action.lock, on: now.on };
       if (!now.locked || isTighter(action.lock, lock)) return allow(next);
       return locked(loosenRefusal(lock, action.lock));
     }

@@ -80,7 +80,6 @@ export function App() {
           : [
               `${entries.length} ${entries.length === 1 ? "entry" : "entries"}`,
               ...(blocked > 0 ? [`${blocked} blocked`] : []),
-              `times in ${timeZone}`,
             ].join(" · ")}
       </p>
 

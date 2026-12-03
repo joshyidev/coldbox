@@ -4,7 +4,7 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import type { Lock, Schedule } from "@coldbox/shared";
+import type { EntrySummary, Lock, Schedule } from "@coldbox/shared";
 import { DecryptionError, encryptText } from "../src/crypto.ts";
 import { DATABASE_FILE_NAME, openDatabase } from "../src/db.ts";
 import { EntryStore, LockRefusalError } from "../src/entries.ts";
@@ -22,6 +22,14 @@ function openStore(
 ): { db: DatabaseSync; store: EntryStore } {
   const db = openDatabase(dataDir.path);
   return { db, store: new EntryStore(db, key, { now, monotonic, timeZone: NY }) };
+}
+
+/** Adds an entry and turns it on, as its owner would to put its lock in force. */
+function createOn(store: EntryStore, ...args: Parameters<EntryStore["create"]>): EntrySummary {
+  const { id } = store.create(...args);
+  const entry = store.turnOn(id);
+  assert.ok(entry);
+  return entry;
 }
 
 const lockOnInDatabase = (db: DatabaseSync, id: string) =>
@@ -171,7 +179,7 @@ test("enforces a time range lock on turning off, loosening and deleting, and the
   let clock = Date.parse("2026-12-01T12:00-05:00");
   const { db, store } = openStore(() => clock);
   try {
-    const entry = store.create("Bank", "hunter2", TUESDAY_EVENINGS);
+    const entry = createOn(store, "Bank", "hunter2", TUESDAY_EVENINGS);
     assert.deepEqual(entry.schedule, ALWAYS);
     assert.deepEqual(entry.status, {
       on: true,
@@ -215,7 +223,7 @@ test("a weekly schedule lets the text out between its blocks, while the lock kee
   let clock = Date.parse("2026-12-01T12:00-05:00");
   const { db, store } = openStore(() => clock);
   try {
-    const entry = store.create("Bank", "hunter2", { type: "randomText", words: 4 }, TUESDAY_DAYTIME);
+    const entry = createOn(store, "Bank", "hunter2", { type: "randomText", words: 4 }, TUESDAY_DAYTIME);
     assert.deepEqual(entry.schedule, TUESDAY_DAYTIME);
     assert.deepEqual(entry.status, {
       on: true,
@@ -294,7 +302,7 @@ test("an until-date lock can be pushed later while locked, and not earlier", () 
   const { db, store } = openStore(() => clock);
   try {
     const lock = (iso: string): Lock => ({ type: "until", until: new Date(iso).toISOString() });
-    const { id } = store.create("Bank", "hunter2", lock("2026-12-10T09:00-05:00"));
+    const { id } = createOn(store, "Bank", "hunter2", lock("2026-12-10T09:00-05:00"));
 
     assert.throws(() => store.setLock(id, lock("2026-12-05T09:00-05:00")), refused(423));
     assert.deepEqual(store.setLock(id, lock("2026-12-20T09:00-05:00"))?.lock, lock("2026-12-20T09:00-05:00"));
@@ -326,7 +334,7 @@ test("a schedule or lock edited in the database file leaves the entry undecrypta
         { lock: '{"type":"until","until":"2026-11-01T14:00:00.000Z"}' },
         TUESDAY_EVENINGS,
       ],
-      ["entry turned off", TUESDAY_EVENINGS, ALWAYS, { lock_on: 0 }, TUESDAY_EVENINGS],
+      ["entry turned off", TUESDAY_EVENINGS, ALWAYS, { lock_on: 0 }, random],
       ["random text lock removed", random, ALWAYS, { lock: none, lock_on: 0 }, TUESDAY_EVENINGS],
       // The lock is left alone, and only the schedule is loosened.
       ["blocks added in place of all times", random, ALWAYS, { schedule: JSON.stringify(NO_BLOCKS) }, { type: "randomText", words: 9 }],
@@ -340,7 +348,7 @@ test("a schedule or lock edited in the database file leaves the entry undecrypta
       ],
     ];
     for (const [label, lock, schedule, columns, change] of edits) {
-      const { id, status } = store.create(label, "secret", lock, schedule);
+      const { id, status } = createOn(store, label, "secret", lock, schedule);
       assert.equal(status.blocked, true, label);
       const names = Object.keys(columns);
       db.prepare(`UPDATE entries SET ${names.map((name) => `${name} = ?`).join(", ")} WHERE id = ?`).run(
@@ -371,8 +379,8 @@ test("each change to the schedule, the lock or on and off seals the text again",
     for (const change of [
       () => store.setSchedule(id, TUESDAY_DAYTIME),
       () => store.setLock(id, TUESDAY_EVENINGS),
-      () => store.turnOff(id),
       () => store.turnOn(id),
+      () => store.turnOff(id),
       () => store.setLock(id, { type: "none" }),
       () => store.setSchedule(id, NO_BLOCKS),
     ]) {
@@ -384,7 +392,7 @@ test("each change to the schedule, the lock or on and off seals the text again",
     }
     // A change that changes nothing writes nothing.
     store.setSchedule(id, NO_BLOCKS);
-    store.turnOn(id);
+    store.turnOff(id);
     assert.deepEqual(sealedOf(id), before);
   } finally {
     db.close();
@@ -408,6 +416,7 @@ test("entries saved before locks existed still decrypt", () => {
     assert.deepEqual(store.list()[0]?.schedule, ALWAYS);
     assert.equal(store.reveal(id)?.text, "old secret");
     store.setLock(id, { type: "until", until: "2099-01-01T00:00:00.000Z" });
+    store.turnOn(id);
     assert.throws(() => store.reveal(id), refused(423));
   } finally {
     db.close();
@@ -418,7 +427,7 @@ test("a random text lock shows new words for every attempt, and the right words 
   const key = randomBytes(32);
   const { db, store } = openStore(undefined, key);
   try {
-    const { id } = store.create("Bank", "hunter2", { type: "randomText", words: 6 });
+    const { id } = createOn(store, "Bank", "hunter2", { type: "randomText", words: 6 });
     assert.throws(() => store.reveal(id), refused(423));
     // With no words shown, there is nothing to answer.
     assert.throws(() => store.turnOff(id, "acid acorn acre acts afar affix"), refused(423));
@@ -457,7 +466,7 @@ test("a delay lock's wait ends on the monotonic clock, and the end is saved", ()
   const key = randomBytes(32);
   const { db, store } = openStore(() => clock, key, () => monotonic);
   try {
-    const { id } = store.create("Bank", "hunter2", { type: "delay", minutes: 60 });
+    const { id } = createOn(store, "Bank", "hunter2", { type: "delay", minutes: 60 });
     assert.throws(() => store.reveal(id), refused(423));
 
     const waiting = store.turnOff(id);
@@ -499,7 +508,7 @@ test("a restart cancels a running wait, and so does turning the entry on", () =>
   const key = randomBytes(32);
   const { db, store } = openStore(undefined, key, () => monotonic);
   try {
-    const { id } = store.create("Bank", "hunter2", { type: "delay", minutes: 60 });
+    const { id } = createOn(store, "Bank", "hunter2", { type: "delay", minutes: 60 });
     assert.equal(typeof store.turnOff(id)?.status.lockChangesAt, "string");
     assert.equal(store.turnOn(id)?.status.lockChangesAt, undefined);
     monotonic += 60 * MINUTE;
@@ -526,7 +535,7 @@ test("a wait that ends on an entry edited in the database file is reported once"
   let monotonic = 0;
   const { db, store } = openStore(undefined, randomBytes(32), () => monotonic);
   try {
-    const { id } = store.create("Bank", "hunter2", { type: "delay", minutes: 1 });
+    const { id } = createOn(store, "Bank", "hunter2", { type: "delay", minutes: 1 });
     store.turnOff(id);
     db.prepare("UPDATE entries SET lock = ? WHERE id = ?").run('{"type":"delay","minutes":2}', id);
     monotonic += MINUTE;

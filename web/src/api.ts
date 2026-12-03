@@ -6,7 +6,9 @@ import type {
   ListEntriesResponse,
   Lock,
   RevealedEntry,
+  Schedule,
   SetLockRequest,
+  SetScheduleRequest,
   TurnOffRequest,
   UpdateEntryRequest,
 } from "@coldbox/shared";
@@ -43,6 +45,12 @@ export const api = {
   deleteEntry: (id: string) => call<void>("DELETE", entryUrl(id)),
   setLock: (id: string, lock: Lock) =>
     call<EntrySummary>("PUT", `${entryUrl(id)}/lock`, { lock } satisfies SetLockRequest),
+  setSchedule: (id: string, schedule: Schedule) =>
+    call<EntrySummary>(
+      "PUT",
+      `${entryUrl(id)}/schedule`,
+      { schedule } satisfies SetScheduleRequest,
+    ),
   /** `answer` is for a random text lock: the current challenge's words, as typed. */
   turnOff: (id: string, answer?: string) =>
     call<EntrySummary>(

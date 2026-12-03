@@ -44,7 +44,7 @@ export interface ListEntriesResponse {
 export interface CreateEntryRequest {
   name: string;
   text: string;
-  /** Left out, the entry has no lock. Any other lock than none turns the entry on. */
+  /** Left out, the entry has no lock. The entry starts off, whatever its lock. */
   lock?: Lock;
   /** Left out, the entry is blocked at all times while it is on. */
   schedule?: Schedule;
@@ -57,9 +57,9 @@ export interface UpdateEntryRequest {
 }
 
 /**
- * Sets a new lock, or changes the settings of the current one. Any lock
- * other than none also turns the entry on. While the entry is locked, only a
- * tighter lock of the same type is accepted.
+ * Sets a new lock, or changes the settings of the current one. The entry
+ * stays on or off as it was. While the entry is locked, only a tighter lock
+ * of the same type is accepted.
  */
 export interface SetLockRequest {
   lock: Lock;
