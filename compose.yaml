@@ -6,7 +6,7 @@ services:
     volumes:
       - coldbox-data:/data
     environment:
-      - TZ=America/New_York
+      - TZ=America/Los_Angeles
     # Lets the entrypoint block all outbound traffic before starting the app.
     cap_add:
       - NET_ADMIN

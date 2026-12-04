@@ -28,6 +28,8 @@ interface Props {
   lock: Lock;
   /** Whether the entry is locked, when its lock can only be tightened. */
   locked: boolean;
+  /** Whether the entry is on. One with no lock gets another lock type only once it is off. */
+  on?: boolean;
   /** Whether a delay lock's wait is running, which saving cancels. */
   waiting?: boolean;
   /** The server's time zone, which time ranges and dates are read in. */
@@ -38,7 +40,16 @@ interface Props {
 }
 
 /** The dialog to choose an entry's lock: a tab for each lock type, with that type's settings. */
-export function LockDialog({ title, lock, locked, waiting, timeZone, onSave, onClose }: Props) {
+export function LockDialog({
+  title,
+  lock,
+  locked,
+  on = false,
+  waiting,
+  timeZone,
+  onSave,
+  onClose,
+}: Props) {
   const [type, setType] = useState<LockType>(lock.type);
   // Each type keeps what was entered for it, so looking at another tab loses nothing.
   const [drafts, setDrafts] = useState<Partial<Record<LockType, LockDraft>>>(() => ({
@@ -49,8 +60,10 @@ export function LockDialog({ title, lock, locked, waiting, timeZone, onSave, onC
   const id = useId();
 
   const draft = drafts[type] ?? emptyDraft(type, timeZone);
-  // A locked entry's lock keeps its type.
-  const canChoose = (t: LockType) => !locked || t === lock.type;
+  // A locked entry's lock keeps its type, and so does an entry with no lock
+  // that is on: a new lock starts when the entry is turned on, which asks first.
+  const noLockOn = on && lock.type === "none";
+  const canChoose = (t: LockType) => !(locked || noLockOn) || t === lock.type;
 
   const choose = (next: LockType) => {
     setType(next);
@@ -118,6 +131,9 @@ export function LockDialog({ title, lock, locked, waiting, timeZone, onSave, onC
           can be changed once the entry unlocks.
           {waiting && " Saving cancels the running wait."}
         </p>
+      )}
+      {noLockOn && (
+        <p className="hint">The entry is on, so it can only be given a lock once it is turned off.</p>
       )}
     </Modal>
   );

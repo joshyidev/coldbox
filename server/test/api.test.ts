@@ -215,7 +215,6 @@ test("a blocked and locked entry refuses with a 423 that says what it is waiting
 
   // What the lock refuses says when the entry unlocks.
   for (const [method, url, payload] of [
-    ["DELETE", `/api/entries/${entry.id}`, undefined],
     ["POST", `/api/entries/${entry.id}/off`, undefined],
     ["PUT", `/api/entries/${entry.id}/lock`, { lock: { type: "none" } }],
     ["PUT", `/api/entries/${entry.id}/schedule`, { schedule: { type: "weekly", blocks: [] } }],
@@ -263,8 +262,6 @@ test("a weekly schedule blocks the text in its blocks, and can only gain blocked
   // Between blocks the text is out, and the entry is still locked.
   clock = Date.parse("2026-12-01T18:00-05:00");
   assert.equal((await reveal()).json<RevealedEntry>().text, "hunter2");
-  const deleted = await app.inject({ method: "DELETE", url: `/api/entries/${entry.id}` });
-  assert.equal(deleted.statusCode, 423);
 
   const fewer = await setSchedule({ type: "weekly", blocks: [{ days: [2], start: "09:00", end: "12:00" }] });
   assert.equal(fewer.statusCode, 423);
@@ -314,6 +311,37 @@ test("a new entry starts off whatever its lock, and saving a lock leaves it on o
     [tightened.json<EntrySummary>().status.on, tightened.json<EntrySummary>().status.locked],
     [true, true],
   );
+});
+
+test("a blocked and locked entry can be deleted, and its text is not sent", async () => {
+  const lock: Lock = { type: "timeRange", mode: "unlock", days: [2], start: "20:00", end: "22:00" };
+  const entry = await createOn("Bank", "hunter2", lock);
+  assert.deepEqual([entry.status.blocked, entry.status.locked], [true, true]);
+
+  const deleted = await app.inject({ method: "DELETE", url: `/api/entries/${entry.id}` });
+  assert.equal(deleted.statusCode, 204, deleted.body);
+  assert.equal(deleted.body, "");
+  const list = await app.inject({ method: "GET", url: "/api/entries" });
+  assert.deepEqual(list.json<ListEntriesResponse>().entries, []);
+});
+
+test("an entry with no lock that is on gets a lock only once it is off", async () => {
+  const entry = await createOn("Notes", "x");
+  const setLock = () =>
+    app.inject({
+      method: "PUT",
+      url: `/api/entries/${entry.id}/lock`,
+      payload: { lock: { type: "randomText", words: 4 } },
+    });
+
+  const refused = await setLock();
+  assert.equal(refused.statusCode, 409, refused.body);
+  assert.match(refused.json<ErrorResponse>().error, /Turn it off first/);
+
+  await app.inject({ method: "POST", url: `/api/entries/${entry.id}/off` });
+  const locked = await setLock();
+  assert.equal(locked.statusCode, 200, locked.body);
+  assert.equal(locked.json<EntrySummary>().status.on, false);
 });
 
 test("a lock can be tightened while locked, and loosened only while unlocked", async () => {

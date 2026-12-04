@@ -235,9 +235,9 @@ export class EntryStore {
   }
 
   /**
-   * Deletes the entry, only while it is unlocked. Its text is not shown, so
-   * being blocked does not stand in the way. Returns false if there was no
-   * such entry.
+   * Deletes the entry, which is allowed at any time: its text is not shown,
+   * so neither a block nor a lock stands in the way. Returns false if there
+   * was no such entry.
    */
   delete(id: string): boolean {
     const row = this.#get(id);
@@ -251,7 +251,8 @@ export class EntryStore {
   /**
    * Sets a new lock or changes the current one's settings, leaving the entry
    * on or off as it was. While the entry is locked, only a tighter lock of
-   * the same type is accepted.
+   * the same type is accepted, and an entry with no lock gets another lock
+   * type only while it is off.
    */
   setLock(id: string, lock: Lock): EntrySummary | undefined {
     return this.#changeLock(id, { type: "setLock", lock });

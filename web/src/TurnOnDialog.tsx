@@ -1,7 +1,6 @@
-import { useState } from "react";
 import { formatMinutes, type Lock, type Schedule } from "@coldbox/shared";
-import { formatTime, messageOf } from "./api";
-import { Modal } from "./Modal";
+import { formatTime } from "./api";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { rangeInWords } from "./week";
 
 type SomeLock = Exclude<Lock, { type: "none" }>;
@@ -19,32 +18,13 @@ interface Props {
 
 /** Asks before an entry with a lock is turned on, and says what the lock will hold it to. */
 export function TurnOnDialog({ name, lock, schedule, timeZone, onConfirm, onClose }: Props) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const action = `Lock ${lockInWords(lock, timeZone)}`;
   const hidden = hiddenText(schedule);
-
-  const confirm = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await onConfirm();
-    } catch (err) {
-      setError(messageOf(err));
-      setBusy(false);
-      return;
-    }
-    onClose();
-  };
-
   return (
-    <Modal
+    <ConfirmDialog
       title={`${action}?`}
-      busy={busy}
-      error={error}
-      saveLabel={action}
-      closeLabel="Cancel"
-      onSave={() => void confirm()}
+      confirmLabel={action}
+      onConfirm={onConfirm}
       onClose={onClose}
     >
       <p>You're about to turn on “{name}” with its lock. While it is locked, you cannot:</p>
@@ -52,10 +32,9 @@ export function TurnOnDialog({ name, lock, schedule, timeZone, onConfirm, onClos
         {hidden && <li>{hidden}</li>}
         <li>Turn it off</li>
         <li>Loosen its lock or schedule, or change the lock type</li>
-        <li>Delete it</li>
       </ul>
       <p>{howItTurnsOff(lock, timeZone)}</p>
-    </Modal>
+    </ConfirmDialog>
   );
 }
 

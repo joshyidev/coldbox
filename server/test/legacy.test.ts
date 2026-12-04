@@ -85,7 +85,6 @@ test("a converted entry still decrypts, and opens at the same hours", () => {
     });
     assert.throws(() => store.reveal(id), refused);
     assert.throws(() => store.turnOff(id), refused);
-    assert.throws(() => store.delete(id), refused);
 
     // Inside the window the text is out while the entry stays on.
     clock = Date.parse("2026-12-01T20:00-05:00");
@@ -132,7 +131,6 @@ test("with several windows the text opens in each, and the entry unlocks only in
     // Thursday morning, in the second window.
     assert.equal(store.reveal(id)?.text, "hunter2");
     assert.throws(() => store.turnOff(id), refused);
-    assert.throws(() => store.delete(id), refused);
     clock = Date.parse("2026-12-03T09:00-05:00");
     assert.throws(() => store.reveal(id), refused);
     // Tuesday evening, in the first.

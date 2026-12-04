@@ -13,6 +13,8 @@ interface Props {
   saveLabel?: string;
   /** The words of the button that closes the dialog without saving. */
   closeLabel?: string;
+  /** Whether saving destroys something, which makes the save button red. */
+  danger?: boolean;
   /** Called to close the dialog without saving: by its button, or Escape. */
   onClose: () => void;
   children: ReactNode;
@@ -33,6 +35,7 @@ export function Modal({
   onSave,
   saveLabel = "Save",
   closeLabel = "Close without saving",
+  danger = false,
   onClose,
   children,
 }: Props) {
@@ -81,7 +84,7 @@ export function Modal({
             <button type="button" className="btn" onClick={onClose} disabled={busy}>
               {closeLabel}
             </button>
-            <button type="submit" className="btn primary" disabled={busy}>
+            <button type="submit" className={danger ? "btn danger" : "btn primary"} disabled={busy}>
               {saveLabel}
             </button>
           </div>

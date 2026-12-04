@@ -59,7 +59,8 @@ export interface UpdateEntryRequest {
 /**
  * Sets a new lock, or changes the settings of the current one. The entry
  * stays on or off as it was. While the entry is locked, only a tighter lock
- * of the same type is accepted.
+ * of the same type is accepted, and an entry with no lock gets another lock
+ * type only while it is off.
  */
 export interface SetLockRequest {
   lock: Lock;

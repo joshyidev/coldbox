@@ -187,7 +187,8 @@ export type EntryAction =
   | { type: "turnOn" }
   /**
    * Set a new lock or change the current one's settings. The entry stays on
-   * or off as it was, and loses any challenge or running wait.
+   * or off as it was, and loses any challenge or running wait. An entry with
+   * no lock gets another lock type only while it is off.
    */
   | { type: "setLock"; lock: Lock }
   /** Set when the entry is blocked. It stays on or off as it was. */
@@ -203,8 +204,8 @@ export type Decision =
   | {
       allowed: false;
       /**
-       * 400: the new lock is invalid. 409: nothing to do it with. 423: the
-       * entry is blocked or locked.
+       * 400: the new lock is invalid. 409: nothing to do it with, or the
+       * entry must be off first. 423: the entry is blocked or locked.
        */
       status: 400 | 409 | 423;
       reason: string;
@@ -217,8 +218,8 @@ export type Decision =
  * action is allowed, the result carries the state after it.
  *
  * The text is out of reach while the entry is blocked. Turning the entry
- * off, loosening its lock or schedule, and deleting it are out of reach while
- * it is locked.
+ * off and loosening its lock or schedule are out of reach while it is
+ * locked. Deleting it is allowed at any time, since it never shows the text.
  *
  * Adding an entry is always allowed: a new entry starts from NO_LOCK, which
  * is neither blocked nor locked, so it is decided as a setSchedule and a
@@ -255,8 +256,9 @@ export function decide(current: LockState, action: EntryAction, clock: LockClock
         ? blocked("The text can only be edited while the entry is not blocked.")
         : allow();
     case "delete":
-      // Deleting takes away every block still to come, so it is a loosening.
-      return now.locked ? locked("The entry can only be deleted while it is unlocked.") : allow();
+      // The text goes with the entry, unseen, so neither a block nor a lock
+      // stands in the way.
+      return allow();
 
     case "turnOff": {
       if (!now.on) return allow();
@@ -299,6 +301,13 @@ export function decide(current: LockState, action: EntryAction, clock: LockClock
     case "setLock": {
       const problem = problemWithNewLock(action.lock, clock);
       if (problem) return { allowed: false, status: 400, reason: problem };
+      // A new lock starts when the entry is turned on, which asks first. So an
+      // entry with no lock that is on gets another lock type only once it is off.
+      if (lock.type === "none" && action.lock.type !== "none" && now.on) {
+        return conflict(
+          "An entry with no lock can only be given one while it is off. Turn it off first.",
+        );
+      }
       const next: LockState = { schedule, lock: action.lock, on: now.on };
       if (!now.locked || isTighter(action.lock, lock)) return allow(next);
       return locked(loosenRefusal(lock, action.lock));

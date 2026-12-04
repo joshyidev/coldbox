@@ -139,7 +139,7 @@ const BLOCKED: Record<StateName, boolean> = {
   delayOff: false,
 };
 
-/** Whether the entry cannot be turned off, loosened or deleted. */
+/** Whether the entry cannot be turned off or loosened. */
 const LOCKED: Record<StateName, boolean> = {
   none: false,
   noneOn: false,
@@ -257,6 +257,8 @@ const LESS_BLOCKED: Record<StateName, Schedule> = {
 const always = () => true;
 const whileNotBlocked = (s: StateName) => !BLOCKED[s];
 const whileUnlocked = (s: StateName) => !LOCKED[s];
+/** An entry with no lock that is on, which gets a lock only once it is off. */
+const noLockOn = (s: StateName) => STATES[s].lock.type === "none" && STATES[s].on;
 
 /** One row of the access table from the design doc. */
 interface AccessRow {
@@ -324,7 +326,7 @@ const ACCESS_TABLE: AccessRow[] = [
   {
     action: "Change a lock's type",
     make: (s) => ({ type: "setLock", lock: OTHER_TYPE[s] }),
-    expected: whileUnlocked,
+    expected: (s) => whileUnlocked(s) && !noLockOn(s),
     gate: "locked",
   },
   {
@@ -341,9 +343,9 @@ const ACCESS_TABLE: AccessRow[] = [
   },
   {
     action: "Delete an entry",
+    // The text goes with it, unseen, so neither a block nor a lock stands in the way.
     make: () => ({ type: "delete" }),
-    expected: whileUnlocked,
-    gate: "locked",
+    expected: always,
   },
 ];
 
@@ -363,7 +365,8 @@ for (const { action: label, make, expected, outcome = (d: Decision) => d.allowed
       assert.equal(outcome(decision), expected(name), `${label} with ${name}: ${reasonOf(decision)}`);
       // A refusal for a blocked or locked entry says when that next changes
       // by itself, if it ever does.
-      if (!decision.allowed && gate !== undefined) {
+      const gated = gate === "blocked" ? BLOCKED[name] : gate === "locked" && LOCKED[name];
+      if (!decision.allowed && gated) {
         const now = evaluateLock(STATES[name], NOON);
         assert.equal(decision.status, 423, `${label} with ${name}`);
         assert.equal(
@@ -478,10 +481,10 @@ test("between its blocks, a locked entry shows its text but keeps its settings",
   const state = STATES.weeklyOpenLocked;
   assert.equal(decide(state, { type: "reveal" }, NOON).allowed, true);
   assert.equal(decide(state, { type: "editText" }, NOON).allowed, true);
+  assert.equal(decide(state, { type: "delete" }, NOON).allowed, true);
 
   const refusals: [EntryAction, RegExp][] = [
     [{ type: "turnOff" }, /no words to check the answer against/],
-    [{ type: "delete" }, /only be deleted while it is unlocked\. Typing 8 random words turns it off\./],
     [{ type: "setSchedule", schedule: blocks(["21:00", "22:00"]) }, /blocked time can only be added, not removed/],
     [{ type: "setSchedule", schedule: blocks() }, /blocked time can only be added, not removed/],
     [{ type: "setLock", lock: NONE }, /only be removed or changed to another type while/],
@@ -801,6 +804,19 @@ test("only turning an entry on turns it on: a new lock or schedule leaves it on 
   const on = allowedState(decide(NO_LOCK, { type: "turnOn" }, NOON));
   assert.deepEqual(on, STATES.noneOn);
   assert.deepEqual(allowedState(decide(on, { type: "turnOff" }, NOON)), NO_LOCK);
+});
+
+test("an entry with no lock gets another lock type only while it is off", () => {
+  for (const name of ["noneOn", "weeklyBlocked", "weeklyOpen"] as const) {
+    const decision = decide(STATES[name], { type: "setLock", lock: randomText(4) }, NOON);
+    assert.equal(!decision.allowed && decision.status, 409, name);
+    assert.match(reasonOf(decision), /Turn it off first/, name);
+    // Keeping no lock changes nothing, and is allowed.
+    assert.equal(decide(STATES[name], { type: "setLock", lock: NONE }, NOON).allowed, true, name);
+  }
+  // Off, it can, and stays off until it is turned on.
+  const locked = decide(NO_LOCK, { type: "setLock", lock: randomText(4) }, NOON);
+  assert.deepEqual(locked, { allowed: true, state: { ...NO_LOCK, lock: randomText(4) } });
 });
 
 test("refuses a time range with no unlocked hours, on creation and when tightening", () => {

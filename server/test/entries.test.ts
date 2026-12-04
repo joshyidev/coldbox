@@ -174,7 +174,7 @@ test("a ciphertext moved onto another entry fails to decrypt", () => {
   }
 });
 
-test("enforces a time range lock on turning off, loosening and deleting, and the block on the text", () => {
+test("enforces a time range lock on turning off and loosening, and the block on the text", () => {
   // Tuesday 2026-12-01 at noon in New York, outside the unlocked hours.
   let clock = Date.parse("2026-12-01T12:00-05:00");
   const { db, store } = openStore(() => clock);
@@ -193,7 +193,6 @@ test("enforces a time range lock on turning off, loosening and deleting, and the
     assert.throws(() => store.reveal(entry.id), refused(423));
     assert.throws(() => store.update(entry.id, { text: "changed" }), refused(423));
     assert.throws(() => store.update(entry.id, { name: "Both", text: "changed" }), refused(423));
-    assert.throws(() => store.delete(entry.id), refused(423));
     assert.throws(() => store.turnOff(entry.id), refused(423));
     assert.throws(() => store.setLock(entry.id, { type: "none" }), refused(423));
     assert.throws(() => store.setSchedule(entry.id, TUESDAY_DAYTIME), refused(423));
@@ -239,7 +238,6 @@ test("a weekly schedule lets the text out between its blocks, while the lock kee
     clock = Date.parse("2026-12-01T17:00-05:00");
     assert.equal(store.reveal(entry.id)?.text, "hunter2");
     store.update(entry.id, { text: "hunter3" });
-    assert.throws(() => store.delete(entry.id), refused(423));
     assert.throws(() => store.setSchedule(entry.id, NO_BLOCKS), refused(423));
     assert.throws(() => store.setLock(entry.id, { type: "none" }), refused(423));
 
@@ -542,6 +540,20 @@ test("a wait that ends on an entry edited in the database file is reported once"
     assert.throws(() => store.settleWaits(), DecryptionError);
     store.settleWaits();
     assert.equal(lockOnInDatabase(db, id), 1);
+  } finally {
+    db.close();
+  }
+});
+
+test("a blocked and locked entry can be deleted, even with a challenge showing", () => {
+  const { db, store } = openStore();
+  try {
+    const { id, status } = createOn(store, "Bank", "hunter2", { type: "randomText", words: 4 });
+    assert.deepEqual([status.blocked, status.locked], [true, true]);
+    assert.ok(store.startChallenge(id));
+    assert.equal(store.delete(id), true);
+    assert.deepEqual(store.list(), []);
+    assert.equal(store.startChallenge(id), undefined);
   } finally {
     db.close();
   }

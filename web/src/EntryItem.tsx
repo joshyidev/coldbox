@@ -8,6 +8,7 @@ import {
 } from "@coldbox/shared";
 import { api, formatTime, messageOf } from "./api";
 import { ChallengeForm } from "./ChallengeForm";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Countdown, useNow, WaitBar } from "./clock";
 import { CheckIcon, CopyIcon, EditIcon, EyeIcon, EyeOffIcon, LockIcon, UnlockIcon } from "./icons";
 import { LockDialog } from "./LockDialog";
@@ -38,10 +39,9 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
   const [view, setView] = useState<TextView>({ kind: "hidden" });
   const [renameDraft, setRenameDraft] = useState<string | null>(null);
   /** The dialog that is open, if one is. */
-  const [dialog, setDialog] = useState<"schedule" | "lock" | "turnOn" | null>(null);
+  const [dialog, setDialog] = useState<"schedule" | "lock" | "turnOn" | "delete" | null>(null);
   /** A random text lock's challenge, while it is on screen. */
   const [challenge, setChallenge] = useState<string[] | null>(null);
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
   /** Whether an action has run long enough to dim and disable the controls. */
   const [busy, setBusy] = useState(false);
   /** Whether an action is running. Another one cannot start until it ends. */
@@ -59,11 +59,6 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
   useEffect(() => {
     if (blocked) setView({ kind: "hidden" });
   }, [blocked]);
-
-  // When it locks, so does a delete that was not confirmed.
-  useEffect(() => {
-    if (locked) setConfirmingDelete(false);
-  }, [locked]);
 
   // An entry turned off elsewhere (another tab) has no words left to type.
   useEffect(() => {
@@ -132,14 +127,6 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
     void run(async () => {
       await api.updateEntry(entry.id, { name });
       setRenameDraft(null);
-      await onChanged();
-    });
-  };
-
-  const remove = () => {
-    setConfirmingDelete(false);
-    void run(async () => {
-      await api.deleteEntry(entry.id);
       await onChanged();
     });
   };
@@ -283,11 +270,10 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
           <button
             type="button"
             className="danger"
-            onClick={() => setConfirmingDelete(true)}
-            {...unavailableWhen(busy || locked)}
-            title={locked ? "The entry is locked." : undefined}
+            onClick={() => setDialog("delete")}
+            {...unavailableWhen(busy)}
           >
-            {locked ? "Delete (locked)" : "Delete"}
+            Delete
           </button>
         </Menu>
       </div>
@@ -407,31 +393,6 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
           </div>
         ))}
 
-      {confirmingDelete && (
-        <div className="confirm" role="group" aria-label={`Delete ${entry.name}`}>
-          <p>Delete “{entry.name}”? Its text cannot be recovered.</p>
-          <div className="actions">
-            <span className="spacer" />
-            <button
-              type="button"
-              className="btn ghost"
-              onClick={() => setConfirmingDelete(false)}
-              autoFocus
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              className="btn danger"
-              onClick={remove}
-              {...unavailableWhen(busy)}
-            >
-              Delete entry
-            </button>
-          </div>
-        </div>
-      )}
-
       {error && (
         <p role="alert" className="error">
           {error}
@@ -453,6 +414,7 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
           title={`Choose a lock for “${entry.name}”`}
           lock={entry.lock}
           locked={locked}
+          on={on}
           waiting={waiting}
           timeZone={timeZone}
           onSave={saveLock}
@@ -471,6 +433,20 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
           }}
           onClose={() => setDialog(null)}
         />
+      )}
+      {dialog === "delete" && (
+        <ConfirmDialog
+          title={`Delete “${entry.name}”?`}
+          confirmLabel="Delete entry"
+          danger
+          onConfirm={async () => {
+            await api.deleteEntry(entry.id);
+            await onChanged();
+          }}
+          onClose={() => setDialog(null)}
+        >
+          <p>Its text cannot be recovered.</p>
+        </ConfirmDialog>
       )}
     </li>
   );
