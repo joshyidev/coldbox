@@ -11,8 +11,11 @@ export interface HealthResponse {
 
 /** Longest entry name, in characters. Names are stored and shown in the clear. */
 export const ENTRY_NAME_MAX_LENGTH = 200;
-/** Longest entry text, in characters. */
-export const ENTRY_TEXT_MAX_LENGTH = 100_000;
+/**
+ * Longest entry text, in characters. An entry saved under an older, higher
+ * limit keeps its text; only a new or edited text has to fit.
+ */
+export const ENTRY_TEXT_MAX_LENGTH = 500;
 
 /** An entry without its text. Listing entries never sends their text. */
 export interface EntrySummary {

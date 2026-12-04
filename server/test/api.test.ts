@@ -21,6 +21,7 @@ import { useTempDataDir } from "./helpers.ts";
 
 const dataDir = useTempDataDir("coldbox-api-");
 let db: DatabaseSync;
+let store: EntryStore;
 let app: FastifyInstance;
 /** The fake clock; starts on Tuesday 2026-12-01 at noon in New York. */
 let clock: number;
@@ -32,12 +33,12 @@ beforeEach(async () => {
   clock = Date.parse("2026-12-01T12:00-05:00");
   monotonic = 0;
   db = openDatabase(dataDir.path);
-  const entries = new EntryStore(db, randomBytes(32), {
+  store = new EntryStore(db, randomBytes(32), {
     now: () => clock,
     monotonic: () => monotonic,
     timeZone: "America/New_York",
   });
-  app = await buildApp({ entries });
+  app = await buildApp({ entries: store });
 });
 
 afterEach(async () => {
@@ -135,7 +136,8 @@ test("rejects invalid entries with a 400 and an error message", async () => {
     ["empty text", "POST", { name: "Bank", text: "" }],
     ["blank name", "POST", { name: "   ", text: "x" }],
     ["name too long", "POST", { name: "n".repeat(201), text: "x" }],
-    ["text too long", "POST", { name: "Bank", text: "t".repeat(100_001) }],
+    ["text too long", "POST", { name: "Bank", text: "t".repeat(501) }],
+    ["edited text too long", "PATCH", { text: "t".repeat(501) }],
     ["empty patch", "PATCH", {}],
     ["blank rename", "PATCH", { name: " " }],
   ];
@@ -190,6 +192,40 @@ test("unknown API routes get a JSON 404", async () => {
   const res = await app.inject({ method: "GET", url: "/api/nothing-here" });
   assert.equal(res.statusCode, 404);
   assert.deepEqual(res.json(), { error: "Not found" });
+});
+
+test("an entry's text holds 500 characters, counting an emoji as one", async () => {
+  // Each of these is one character and two UTF-16 units.
+  for (const [text, status] of [
+    ["t".repeat(500), 201],
+    ["🧊".repeat(500), 201],
+    ["🧊".repeat(501), 400],
+  ] as const) {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/entries",
+      payload: { name: "Notes", text },
+    });
+    assert.equal(res.statusCode, status, `${[...text].length} of ${text[0] === "t" ? "t" : "emoji"}`);
+  }
+});
+
+test("a longer text saved under an older limit is still shown, and can be cut to fit", async () => {
+  const long = "t".repeat(2000);
+  const { id } = store.create("Old notes", long);
+
+  const shown = await app.inject({ method: "POST", url: `/api/entries/${id}/reveal` });
+  assert.equal(shown.statusCode, 200, shown.body);
+  assert.equal(shown.json<RevealedEntry>().text, long);
+
+  // Saved again as it is, it no longer fits; the name can still change.
+  const same = await app.inject({ method: "PATCH", url: `/api/entries/${id}`, payload: { text: long } });
+  assert.equal(same.statusCode, 400);
+  const renamed = await app.inject({ method: "PATCH", url: `/api/entries/${id}`, payload: { name: "Notes" } });
+  assert.equal(renamed.statusCode, 200, renamed.body);
+
+  const cut = await app.inject({ method: "PATCH", url: `/api/entries/${id}`, payload: { text: long.slice(0, 500) } });
+  assert.equal(cut.statusCode, 200, cut.body);
 });
 
 test("every page address gets the frontend, so a tab survives a reload", async () => {

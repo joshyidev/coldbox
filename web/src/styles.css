@@ -289,6 +289,7 @@ fieldset {
 }
 
 .field > span,
+.field > label,
 legend {
   padding: 0;
   font-size: 0.8125rem;
@@ -299,6 +300,24 @@ legend {
 .field > input,
 .field > select {
   width: 100%;
+}
+
+/* How many characters an entry's text has, out of how many it may. It turns
+   red, with the field, once the text no longer fits. */
+.char-count {
+  justify-self: start;
+  margin-top: 0.1875rem;
+  font: 0.75rem / 1.2 var(--mono);
+  color: var(--ink-2);
+}
+
+.char-count.over {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+textarea[aria-invalid="true"] {
+  border-color: var(--danger);
 }
 
 .actions {

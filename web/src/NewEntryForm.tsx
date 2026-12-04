@@ -1,11 +1,7 @@
 import { useState, type FormEvent } from "react";
-import {
-  ENTRY_NAME_MAX_LENGTH,
-  ENTRY_TEXT_MAX_LENGTH,
-  type Lock,
-  type Schedule,
-} from "@coldbox/shared";
+import { ENTRY_NAME_MAX_LENGTH, type Lock, type Schedule } from "@coldbox/shared";
 import { api, messageOf } from "./api";
+import { EntryTextField } from "./EntryTextField";
 import { LockDialog } from "./LockDialog";
 import { ScheduleDialog } from "./ScheduleDialog";
 import { SettingButtons } from "./SettingButtons";
@@ -70,18 +66,7 @@ export function NewEntryForm({ onCreated, onCancel, timeZone }: Props) {
             autoFocus
           />
         </label>
-        <label className="field">
-          <span>Text</span>
-          <textarea
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            required
-            maxLength={ENTRY_TEXT_MAX_LENGTH}
-            rows={4}
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
+        <EntryTextField label="Text" value={text} onChange={setText} rows={4} />
         <SettingButtons
           schedule={schedule}
           lock={lock}

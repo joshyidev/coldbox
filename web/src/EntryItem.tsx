@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   ENTRY_NAME_MAX_LENGTH,
-  ENTRY_TEXT_MAX_LENGTH,
   type EntrySummary,
   type Lock,
   type Schedule,
@@ -10,6 +9,7 @@ import { api, messageOf } from "./api";
 import { ChallengeForm } from "./ChallengeForm";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Countdown, useNow, WaitBar } from "./clock";
+import { EntryTextField } from "./EntryTextField";
 import { CheckIcon, CopyIcon, EditIcon, EyeIcon, EyeOffIcon, LockIcon, UnlockIcon } from "./icons";
 import { LockDialog } from "./LockDialog";
 import { Menu } from "./Menu";
@@ -314,15 +314,11 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
       {!blocked &&
         (view.kind === "editing" ? (
           <form className="edit" onSubmit={saveEdit}>
-            <textarea
+            <EntryTextField
               aria-label={`Text of ${entry.name}`}
               value={view.draft}
-              onChange={(e) => setView({ kind: "editing", draft: e.target.value })}
-              required
-              maxLength={ENTRY_TEXT_MAX_LENGTH}
+              onChange={(draft) => setView({ kind: "editing", draft })}
               rows={Math.min(12, Math.max(3, view.draft.split("\n").length + 1))}
-              autoComplete="off"
-              spellCheck={false}
               autoFocus
             />
             <div className="actions">
