@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, test } from "node:test";
 import type { FastifyInstance } from "fastify";
@@ -188,6 +190,30 @@ test("unknown API routes get a JSON 404", async () => {
   const res = await app.inject({ method: "GET", url: "/api/nothing-here" });
   assert.equal(res.statusCode, 404);
   assert.deepEqual(res.json(), { error: "Not found" });
+});
+
+test("every page address gets the frontend, so a tab survives a reload", async () => {
+  const webRoot = path.join(dataDir.path, "web");
+  const html = "<!doctype html><title>Coldbox</title>";
+  await mkdir(webRoot);
+  await writeFile(path.join(webRoot, "index.html"), html);
+  const withWeb = await buildApp({ entries: new EntryStore(db, randomBytes(32)), webRoot });
+  try {
+    for (const url of ["/", "/settings", "/about"]) {
+      const res = await withWeb.inject({ method: "GET", url });
+      assert.equal(res.statusCode, 200, url);
+      assert.match(String(res.headers["content-type"]), /^text\/html/, url);
+      assert.equal(res.body, html, url);
+    }
+    // The frontend never stands in for an API route or answers a write.
+    const api = await withWeb.inject({ method: "GET", url: "/api/nothing-here" });
+    assert.equal(api.statusCode, 404);
+    assert.deepEqual(api.json(), { error: "Not found" });
+    const post = await withWeb.inject({ method: "POST", url: "/settings" });
+    assert.equal(post.statusCode, 404);
+  } finally {
+    await withWeb.close();
+  }
 });
 
 test("a blocked and locked entry refuses with a 423 that says what it is waiting for", async () => {

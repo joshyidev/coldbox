@@ -14,7 +14,7 @@ import { CheckIcon, CopyIcon, EditIcon, EyeIcon, EyeOffIcon, LockIcon, UnlockIco
 import { LockDialog } from "./LockDialog";
 import { Menu } from "./Menu";
 import { ScheduleDialog } from "./ScheduleDialog";
-import { SettingButtons } from "./Settings";
+import { SettingButtons } from "./SettingButtons";
 import { TurnOnDialog } from "./TurnOnDialog";
 import { unavailableWhen } from "./unavailable";
 import { WeekStrip } from "./WeekStrip";

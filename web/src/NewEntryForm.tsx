@@ -8,7 +8,7 @@ import {
 import { api, messageOf } from "./api";
 import { LockDialog } from "./LockDialog";
 import { ScheduleDialog } from "./ScheduleDialog";
-import { SettingButtons } from "./Settings";
+import { SettingButtons } from "./SettingButtons";
 
 const NO_LOCK: Lock = { type: "none" };
 const ALWAYS: Schedule = { type: "always" };

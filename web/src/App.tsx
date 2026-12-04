@@ -1,124 +1,67 @@
-import { useCallback, useEffect, useState } from "react";
-import type { ListEntriesResponse } from "@coldbox/shared";
-import { api, messageOf } from "./api";
-import { EntryItem } from "./EntryItem";
-import { BoxIcon, PlusIcon } from "./icons";
-import { NewEntryForm } from "./NewEntryForm";
+import { useEffect, type MouseEvent } from "react";
+import { AboutPage } from "./AboutPage";
+import { BoxesPage } from "./BoxesPage";
+import { BoxIcon } from "./icons";
+import { navigate, PAGES, usePath, type Page } from "./router";
+import { SettingsPage } from "./SettingsPage";
 
-/** Longest delay setTimeout accepts. */
-const MAX_TIMEOUT_MS = 2 ** 31 - 1;
-
+/** The header with its tabs, and under it the page the address names. */
 export function App() {
-  const [data, setData] = useState<ListEntriesResponse | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  /** Whether the new entry form was opened or closed by hand. */
-  const [creating, setCreating] = useState<boolean | null>(null);
-
-  const refresh = useCallback(async () => {
-    try {
-      setData(await api.listEntries());
-      setLoadError(null);
-    } catch (err) {
-      setLoadError(messageOf(err));
-    }
-  }, []);
+  const path = usePath();
+  const known = PAGES.find((page) => page.path === path);
+  // An address that names no page opens Boxes.
+  const current: Page = known ?? PAGES[0];
 
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    if (!known) navigate(PAGES[0].path, { replace: true });
+  }, [known]);
 
-  // Reload when an entry's state changes by itself (a block or a lock's hours
-  // start or end, a date passes), so the page never shows a stale state for long.
-  // An until-date lock ends on its date even while the entry is off, when
-  // the status has no change to report.
   useEffect(() => {
-    const times = (data?.entries ?? []).flatMap(({ status, lock }) =>
-      [status.blockChangesAt, status.lockChangesAt, lock.type === "until" && lock.until].flatMap(
-        (at) => (at ? [Date.parse(at)] : []),
-      ),
-    );
-    if (times.length === 0) return;
-    const delay = Math.max(Math.min(...times) - Date.now() + 500, 1000);
-    const timer = setTimeout(() => void refresh(), Math.min(delay, MAX_TIMEOUT_MS));
-    return () => clearTimeout(timer);
-  }, [data, refresh]);
-
-  // Timers are slowed down in background tabs, so reload on coming back.
-  useEffect(() => {
-    const onVisible = () => {
-      if (document.visibilityState === "visible") void refresh();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [refresh]);
-
-  const timeZone = data?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const entries = data?.entries ?? [];
-  const isEmpty = data !== null && entries.length === 0;
-  // With nothing in the box yet, the form is the page.
-  const formOpen = isEmpty || creating === true;
-  const blocked = entries.filter((e) => e.status.blocked).length;
+    document.title = current.path === "/" ? "Coldbox" : `${current.label} · Coldbox`;
+  }, [current]);
 
   return (
-    <main>
+    <div className="shell">
       <header className="top">
         <h1 className="brand">
           <BoxIcon />
           coldbox
         </h1>
-        {!isEmpty && (
-          <button
-            type="button"
-            className="btn primary"
-            aria-expanded={formOpen}
-            onClick={() => setCreating(!formOpen)}
-          >
-            <PlusIcon />
-            New entry
-          </button>
-        )}
+        <nav className="nav" aria-label="Pages">
+          {PAGES.map((page) => (
+            <a
+              key={page.path}
+              href={page.path}
+              className="nav-link"
+              aria-current={page === current ? "page" : undefined}
+              onClick={(event) => follow(event, page.path)}
+            >
+              {page.label}
+            </a>
+          ))}
+        </nav>
       </header>
-      <p className="summary">
-        {data === null
-          ? " "
-          : [
-              `${entries.length} ${entries.length === 1 ? "entry" : "entries"}`,
-              ...(blocked > 0 ? [`${blocked} blocked`] : []),
-            ].join(" · ")}
-      </p>
-
-      {formOpen && (
-        <NewEntryForm
-          onCreated={async () => {
-            setCreating(false);
-            await refresh();
-          }}
-          onCancel={isEmpty ? undefined : () => setCreating(false)}
-          timeZone={timeZone}
-        />
-      )}
-
-      <section aria-labelledby="entries-heading">
-        <h2 id="entries-heading" className="sr-only">
-          Entries
-        </h2>
-        {loadError && (
-          <p role="alert" className="error">
-            {loadError}
-          </p>
-        )}
-        {data === null ? (
-          !loadError && <p className="muted">Loading…</p>
-        ) : isEmpty ? (
-          <p className="muted">No entries yet. The first one you add shows up here.</p>
+      <main>
+        {current.path === "/" ? (
+          <BoxesPage />
+        ) : current.path === "/settings" ? (
+          <SettingsPage />
         ) : (
-          <ul className="entries">
-            {entries.map((entry) => (
-              <EntryItem key={entry.id} entry={entry} timeZone={timeZone} onChanged={refresh} />
-            ))}
-          </ul>
+          <AboutPage />
         )}
-      </section>
-    </main>
+      </main>
+    </div>
   );
+}
+
+/**
+ * Opens a tab in place. A click that asks for a new tab or window (a
+ * modifier key, the middle button) is left to the browser.
+ */
+function follow(event: MouseEvent<HTMLAnchorElement>, path: string) {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+    return;
+  }
+  event.preventDefault();
+  navigate(path);
 }

@@ -1,8 +1,8 @@
 /*
  * Colour carries one meaning on this page: the state of an entry. Blue
  * (--ice) is blocked, amber (--warm) is an entry that is on but lets its text
- * out for now, and everything else stays neutral. Fonts are the system's own,
- * so the page fetches nothing.
+ * out for now, and everything else stays neutral, apart from the current tab
+ * in the header. Fonts are the system's own, so the page fetches nothing.
  */
 :root {
   color-scheme: light dark;
@@ -72,10 +72,10 @@ body {
   font-size: 0.9375rem;
 }
 
-main {
+.shell {
   max-width: 44rem;
   margin: 0 auto;
-  padding: 1.75rem 1rem 5rem;
+  padding: 0.75rem 1rem 5rem;
 }
 
 h1,
@@ -105,14 +105,13 @@ p {
   height: 1rem;
 }
 
-/* Page header */
+/* Page header: a ruled bar with the brand at its start and the tabs in the
+   middle. The empty third column keeps the tabs on the page's centre line. */
 
 .top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  min-height: 2rem;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  border-bottom: 1px solid var(--line-strong);
 }
 
 .brand {
@@ -128,8 +127,50 @@ p {
   height: 1.375rem;
 }
 
+/* A tab for each page. The current one is marked by a line that lies over
+   the bar's rule, and by the only blue on the page that is not an entry's. */
+.nav {
+  display: flex;
+  margin-bottom: -1px;
+}
+
+.nav-link {
+  padding: 0.625rem 1rem calc(0.625rem - 3px);
+  border-bottom: 3px solid transparent;
+  color: var(--ink);
+  font-size: 0.9375rem;
+  font-weight: 500;
+  line-height: 1.5rem;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.nav-link:hover {
+  border-bottom-color: var(--line-strong);
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+
+.nav-link:focus-visible {
+  outline-offset: -2px;
+}
+
+.nav-link[aria-current="page"] {
+  border-bottom-color: var(--ice);
+  color: var(--ice);
+}
+
+/* The line under the header that belongs to one page: what it holds, and
+   its main action. */
+.page-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-height: 2rem;
+  margin: 1rem 0 1.25rem;
+}
+
 .summary {
-  margin: 0.5rem 0 1.25rem;
   font-size: 0.8125rem;
   color: var(--ink-2);
 }
@@ -1116,6 +1157,16 @@ html:has(dialog[open]) {
 .challenge-wrong {
   color: var(--danger);
   font-weight: 600;
+}
+
+/* Too narrow for the brand beside centred tabs: the brand goes above them. */
+@media (max-width: 34rem) {
+  .top {
+    grid-template-columns: 1fr;
+    justify-items: center;
+    row-gap: 0.25rem;
+    padding-top: 0.5rem;
+  }
 }
 
 @media (max-width: 30rem) {
