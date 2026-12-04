@@ -50,7 +50,11 @@ export interface TimeRangeLock extends TimeRange {
   mode: "lock" | "unlock";
 }
 
-/** Locked until a date and time, when the entry turns off by itself. */
+/**
+ * Locked until a date and time. When it passes, the entry turns off by
+ * itself and the lock is over: the entry has no lock from then on. A date
+ * that passes while the entry is off ends the lock the same way.
+ */
 export interface UntilLock {
   type: "until";
   /** ISO 8601 instant. */
@@ -113,8 +117,6 @@ export interface EntryStatus {
    * hand.
    */
   canTurnOff: boolean;
-  /** Whether the entry can be turned on without new settings. */
-  canTurnOn: boolean;
   /**
    * ISO 8601 time at which `blocked` next changes by itself: a scheduled
    * block starts or ends, or the entry turns off because its date passes or

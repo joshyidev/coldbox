@@ -29,9 +29,13 @@ export function App() {
 
   // Reload when an entry's state changes by itself (a block or a lock's hours
   // start or end, a date passes), so the page never shows a stale state for long.
+  // An until-date lock ends on its date even while the entry is off, when
+  // the status has no change to report.
   useEffect(() => {
-    const times = (data?.entries ?? []).flatMap(({ status }) =>
-      [status.blockChangesAt, status.lockChangesAt].flatMap((at) => (at ? [Date.parse(at)] : [])),
+    const times = (data?.entries ?? []).flatMap(({ status, lock }) =>
+      [status.blockChangesAt, status.lockChangesAt, lock.type === "until" && lock.until].flatMap(
+        (at) => (at ? [Date.parse(at)] : []),
+      ),
     );
     if (times.length === 0) return;
     const delay = Math.max(Math.min(...times) - Date.now() + 500, 1000);

@@ -475,14 +475,17 @@ function stateOf(row: SummaryRow): LockState {
 
 function toSummary(row: SummaryRow, state: LockState, clock: LockClock): EntrySummary {
   const { blockChangesAt, lockChangesAt, ...status } = evaluateLock(state, clock);
+  // An until-date lock whose date has passed reads as no lock from that
+  // moment, though the row keeps it until the entry is next changed.
+  const { schedule, lock } = settleLock(state, clock);
   const iso = (t: number) => new Date(t).toISOString();
   return {
     id: row.id,
     name: row.name,
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
-    schedule: state.schedule,
-    lock: state.lock,
+    schedule,
+    lock,
     status: {
       ...status,
       ...(blockChangesAt !== undefined && { blockChangesAt: iso(blockChangesAt) }),

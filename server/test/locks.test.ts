@@ -89,6 +89,7 @@ const STATES = {
     on: true,
   },
   untilLocked: { schedule: ALWAYS, lock: until("2026-12-10T09:00-05:00"), on: true },
+  // Saved before its date passed: by now it is off and has no lock.
   untilPassed: { schedule: ALWAYS, lock: until("2026-11-30T09:00-05:00"), on: true },
   randomOn: { schedule: ALWAYS, lock: randomText(8), on: true },
   randomChallenged: {
@@ -175,7 +176,7 @@ const TIGHTER: Record<StateName, Lock | undefined> = {
   weeklyOpenLocked: randomText(10),
   weeklyBlockedLocked: until("2026-12-20T09:00-05:00"),
   untilLocked: until("2026-12-20T09:00-05:00"),
-  untilPassed: until("2026-12-20T09:00-05:00"),
+  untilPassed: undefined,
   randomOn: randomText(10),
   randomChallenged: randomText(10),
   randomOff: randomText(10),
@@ -304,8 +305,7 @@ const ACCESS_TABLE: AccessRow[] = [
   {
     action: "Turn an entry on",
     make: () => ({ type: "turnOn" }),
-    // A passed date needs a new date instead.
-    expected: (s) => s !== "untilPassed",
+    expected: always,
   },
   {
     action: "Tighten a lock without changing its type",
@@ -450,7 +450,6 @@ test("a weekly schedule blocks the text inside its blocks and lets it out betwee
     blocked: true,
     locked: false,
     canTurnOff: true,
-    canTurnOn: false,
     blockChangesAt: Date.parse("2026-12-01T17:00-05:00"),
     lockChangesAt: undefined,
   });
@@ -463,7 +462,6 @@ test("a weekly schedule blocks the text inside its blocks and lets it out betwee
     blocked: false,
     locked: false,
     canTurnOff: true,
-    canTurnOn: false,
     blockChangesAt: Date.parse("2026-12-08T09:00-05:00"),
     lockChangesAt: undefined,
   });
@@ -509,7 +507,6 @@ test("a time range lock unlocks by the hour, and the entry stays blocked until i
     blocked: true,
     locked: false,
     canTurnOff: true,
-    canTurnOn: false,
     blockChangesAt: undefined,
     lockChangesAt: Date.parse("2026-12-01T13:00-05:00"),
   });
@@ -522,7 +519,6 @@ test("a time range lock unlocks by the hour, and the entry stays blocked until i
     blocked: true,
     locked: true,
     canTurnOff: false,
-    canTurnOn: false,
     blockChangesAt: undefined,
     lockChangesAt: Date.parse("2026-12-08T11:00-05:00"),
   });
@@ -541,7 +537,6 @@ test("a time range lock unlocks by the hour, and the entry stays blocked until i
     blocked: false,
     locked: false,
     canTurnOff: false,
-    canTurnOn: true,
     blockChangesAt: undefined,
     lockChangesAt: undefined,
   });
@@ -607,7 +602,7 @@ test("a schedule covers another when it blocks at every moment the other does", 
   assert.equal(covers(blocks(), blocks(["09:00", "09:01"])), false);
 });
 
-test("an entry with an until-date lock turns off by itself when the date passes", () => {
+test("when an until-date lock's date passes, the entry turns off by itself and has no lock", () => {
   const state = STATES.untilLocked;
   const date = Date.parse("2026-12-10T09:00-05:00");
   assert.deepEqual(evaluateLock(state, at("2026-12-10T08:59:59.999-05:00")), {
@@ -615,7 +610,6 @@ test("an entry with an until-date lock turns off by itself when the date passes"
     blocked: true,
     locked: true,
     canTurnOff: false,
-    canTurnOn: false,
     blockChangesAt: date,
     lockChangesAt: date,
   });
@@ -624,17 +618,26 @@ test("an entry with an until-date lock turns off by itself when the date passes"
     blocked: false,
     locked: false,
     canTurnOff: false,
-    canTurnOn: false,
     blockChangesAt: undefined,
     lockChangesAt: undefined,
   });
 
-  // Turning it back on needs a new future date first.
+  // The lock is over from that moment, and not before.
+  const before = at("2026-12-10T08:59:59.999-05:00");
+  assert.equal(settleLock(state, before), state);
+  assert.deepEqual(settleLock(state, { ...NOON, now: date }), NO_LOCK);
+  // A date that passes while the entry is off ends the lock the same way.
+  const off: LockState = { ...state, on: false };
+  assert.equal(settleLock(off, before), off);
+  assert.deepEqual(settleLock(off, { ...NOON, now: date }), NO_LOCK);
+
+  // Turned back on, it has no lock, and can be turned off again at any time.
   const later = at("2026-12-11T09:00-05:00");
-  const turnOn = decide(state, { type: "turnOn" }, later);
-  assert.equal(turnOn.allowed, false);
-  assert.equal(!turnOn.allowed && turnOn.status, 409);
-  assert.match(reasonOf(turnOn), /Set a new date in the future/);
+  const backOn = allowedState(decide(state, { type: "turnOn" }, later));
+  assert.deepEqual(backOn, STATES.noneOn);
+  assert.equal(evaluateLock(backOn, later).locked, false);
+  assert.deepEqual(decide(backOn, { type: "turnOff" }, later), { allowed: true, state: NO_LOCK });
+  // To lock it again, it is given a new lock while it is off.
   const redated = allowedState(decide(state, { type: "setLock", lock: until("2026-12-24T09:00-05:00") }, later));
   assert.equal(evaluateLock(redated, later).on, false);
   const relocked = allowedState(decide(redated, { type: "turnOn" }, later));
@@ -719,7 +722,6 @@ test("a delay lock's wait runs on the monotonic clock, so changing the system cl
     blocked: true,
     locked: true,
     canTurnOff: false,
-    canTurnOn: false,
     blockChangesAt: NOON.now + 60 * MINUTE,
     lockChangesAt: NOON.now + 60 * MINUTE,
   });
@@ -744,7 +746,6 @@ test("a delay lock's wait runs on the monotonic clock, so changing the system cl
     blocked: false,
     locked: false,
     canTurnOff: false,
-    canTurnOn: true,
     blockChangesAt: undefined,
     lockChangesAt: undefined,
   });
@@ -775,8 +776,8 @@ test("only turning an entry on turns it on: a new lock or schedule leaves it on 
     state: { schedule: STATES.rangeUnlocked.schedule, lock: OTHER_TYPE.rangeUnlocked, on: true },
   });
 
-  // An entry whose date has passed stays off with a new date, and can then
-  // be turned back on.
+  // An entry whose date has passed is off with no lock, so it takes a new
+  // date, stays off, and can then be turned back on.
   const newDate = allowedState(decide(STATES.untilPassed, { type: "setLock", lock: STATES.untilLocked.lock }, NOON));
   assert.deepEqual(newDate, { ...STATES.untilLocked, on: false });
   assert.deepEqual(allowedState(decide(newDate, { type: "turnOn" }, NOON)), STATES.untilLocked);

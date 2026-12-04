@@ -71,20 +71,24 @@ export interface LockEvaluation {
   blocked: boolean;
   locked: boolean;
   canTurnOff: boolean;
-  canTurnOn: boolean;
   blockChangesAt: number | undefined;
   lockChangesAt: number | undefined;
 }
 
 /**
- * The state with a delay lock's finished wait applied: the entry is off.
+ * The state with what time has done to it applied. A delay lock's finished
+ * wait leaves the entry off. An until-date lock whose date has passed is
+ * over: the entry is off and has no lock, whether it was on or off before.
  * Returns `state` itself when there is nothing to apply, so a caller can
  * tell whether the stored state needs saving.
  */
-export function settleLock(state: LockState, { monotonic }: LockClock): LockState {
+export function settleLock(state: LockState, { now, monotonic }: LockClock): LockState {
   const { schedule, lock, on, pending } = state;
   if (lock.type === "delay" && on && pending?.type === "wait" && monotonic >= pending.endsAt) {
     return { schedule, lock, on: false };
+  }
+  if (lock.type === "until" && now >= Date.parse(lock.until)) {
+    return { schedule, lock: NO_LOCK.lock, on: false };
   }
   return state;
 }
@@ -92,18 +96,15 @@ export function settleLock(state: LockState, { monotonic }: LockClock): LockStat
 /**
  * Works out whether the entry is blocked and whether it is locked. Both need
  * the entry to be on. It is blocked while its schedule covers the time, and
- * locked while its lock's condition is not met. An entry with an until-date
- * lock is off once its date has passed, and one with a delay lock once its
- * wait has ended.
+ * locked while its lock's condition is not met. What time has done to the
+ * entry counts at once, saved or not (`settleLock`).
  */
 export function evaluateLock(state: LockState, clock: LockClock): LockEvaluation {
   const { schedule, lock, on, pending } = settleLock(state, clock);
   const { now, timeZone } = clock;
 
-  let isOn = on;
   let locked = on;
   let canTurnOff = on;
-  let canTurnOn = !on;
   let lockChangesAt: number | undefined;
   /** When the entry turns off by itself, if it is going to. */
   let turnsOffAt: number | undefined;
@@ -119,17 +120,13 @@ export function evaluateLock(state: LockState, clock: LockClock): LockEvaluation
         lockChangesAt = changesAt;
       }
       break;
-    case "until": {
+    case "until":
       // The entry turns off by itself when the date passes, so it is never
-      // turned off by hand. It can be turned back on once it has a new date.
-      const until = Date.parse(lock.until);
-      isOn = on && now < until;
-      locked = isOn;
+      // turned off by hand. The date is still ahead: a lock whose date has
+      // passed is settled away above.
       canTurnOff = false;
-      canTurnOn = !on && now < until;
-      if (isOn) lockChangesAt = turnsOffAt = until;
+      if (on) lockChangesAt = turnsOffAt = Date.parse(lock.until);
       break;
-    }
     case "randomText":
       // Typing a challenge's words turns the entry off, which can start at
       // any time.
@@ -146,7 +143,7 @@ export function evaluateLock(state: LockState, clock: LockClock): LockEvaluation
 
   let blocked = false;
   let blockChangesAt: number | undefined;
-  if (isOn) {
+  if (on) {
     const { inside, changesAt } = hoursAt(blockedHours(schedule), now, timeZone);
     blocked = inside;
     // A block ends early if the entry turns off inside it, and one that
@@ -156,7 +153,7 @@ export function evaluateLock(state: LockState, clock: LockClock): LockEvaluation
     else blockChangesAt = inside ? turnsOffAt : undefined;
   }
 
-  return { on: isOn, blocked, locked, canTurnOff, canTurnOn, blockChangesAt, lockChangesAt };
+  return { on, blocked, locked, canTurnOff, blockChangesAt, lockChangesAt };
 }
 
 /** The hours of the week `schedule` blocks an entry that is on. */
@@ -292,11 +289,7 @@ export function decide(current: LockState, action: EntryAction, clock: LockClock
     }
 
     case "turnOn":
-      if (now.on || now.canTurnOn) return allow({ schedule, lock, on: true });
-      // Only an until-date lock whose date has passed cannot be turned on.
-      return conflict(
-        "The lock's date has passed. Set a new date in the future, then turn the entry back on.",
-      );
+      return allow({ schedule, lock, on: true });
 
     case "setLock": {
       const problem = problemWithNewLock(action.lock, clock);

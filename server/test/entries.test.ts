@@ -69,7 +69,6 @@ test("adds, lists, reveals, edits, renames and deletes an entry", () => {
       blocked: false,
       locked: false,
       canTurnOff: false,
-      canTurnOn: true,
     });
 
     assert.deepEqual(store.list(), [created]);
@@ -186,7 +185,6 @@ test("enforces a time range lock on turning off and loosening, and the block on 
       blocked: true,
       locked: true,
       canTurnOff: false,
-      canTurnOn: false,
       lockChangesAt: "2026-12-02T01:00:00.000Z",
     });
 
@@ -229,7 +227,6 @@ test("a weekly schedule lets the text out between its blocks, while the lock kee
       blocked: true,
       locked: true,
       canTurnOff: true,
-      canTurnOn: false,
       blockChangesAt: "2026-12-01T22:00:00.000Z",
     });
     assert.throws(() => store.reveal(entry.id), refused(423));
@@ -274,7 +271,6 @@ test("an entry with no lock is blocked while it is on, and turned off at any tim
       blocked: true,
       locked: false,
       canTurnOff: true,
-      canTurnOn: false,
       blockChangesAt: "2026-12-01T22:00:00.000Z",
     });
     assert.throws(() => store.reveal(id), refused(423));
@@ -310,6 +306,35 @@ test("an until-date lock can be pushed later while locked, and not earlier", () 
     clock = Date.parse("2026-12-20T09:00-05:00");
     assert.equal(store.reveal(id)?.text, "hunter2");
     assert.equal(store.delete(id), true);
+  } finally {
+    db.close();
+  }
+});
+
+test("an until-date lock is no lock once its date has passed, and is saved that way at the next change", () => {
+  let clock = Date.parse("2026-12-01T12:00-05:00");
+  const { db, store } = openStore(() => clock);
+  try {
+    const until = '{"type":"until","until":"2026-12-10T14:00:00.000Z"}';
+    const { id } = createOn(store, "Bank", "hunter2", JSON.parse(until) as Lock);
+    const saved = () => ({ ...db.prepare("SELECT lock, lock_on FROM entries WHERE id = ?").get(id) });
+
+    clock = Date.parse("2026-12-10T14:00:00.000Z");
+    const [listed] = store.list();
+    assert.deepEqual(listed?.lock, { type: "none" });
+    assert.deepEqual(listed?.status, { on: false, blocked: false, locked: false, canTurnOff: false });
+    assert.equal(store.reveal(id)?.text, "hunter2");
+    // Reading and editing the text leave the row's lock as it was saved.
+    assert.deepEqual(store.update(id, { text: "hunter3" })?.lock, { type: "none" });
+    assert.deepEqual(saved(), { lock: until, lock_on: 1 });
+
+    // Turned back on, the entry is saved with no lock, and its text still decrypts.
+    const backOn = store.turnOn(id);
+    assert.deepEqual(backOn?.lock, { type: "none" });
+    assert.deepEqual(backOn?.status, { on: true, blocked: true, locked: false, canTurnOff: true });
+    assert.deepEqual(saved(), { lock: '{"type":"none"}', lock_on: 1 });
+    assert.equal(store.turnOff(id)?.status.on, false);
+    assert.equal(store.reveal(id)?.text, "hunter3");
   } finally {
     db.close();
   }
@@ -473,7 +498,6 @@ test("a delay lock's wait ends on the monotonic clock, and the end is saved", ()
       blocked: true,
       locked: true,
       canTurnOff: false,
-      canTurnOn: false,
       blockChangesAt: "2026-12-01T18:00:00.000Z",
       lockChangesAt: "2026-12-01T18:00:00.000Z",
     });
@@ -520,7 +544,6 @@ test("a restart cancels a running wait, and so does turning the entry on", () =>
       blocked: true,
       locked: true,
       canTurnOff: true,
-      canTurnOn: false,
     });
     restarted.settleWaits();
     assert.throws(() => restarted.reveal(id), refused(423));

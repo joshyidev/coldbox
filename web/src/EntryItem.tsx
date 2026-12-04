@@ -6,7 +6,7 @@ import {
   type Lock,
   type Schedule,
 } from "@coldbox/shared";
-import { api, formatTime, messageOf } from "./api";
+import { api, messageOf } from "./api";
 import { ChallengeForm } from "./ChallengeForm";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Countdown, useNow, WaitBar } from "./clock";
@@ -184,20 +184,17 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
       ? "Blocked"
       : on
       ? "Open"
-      : lockType === "until" && !entry.status.canTurnOn
-        ? "Lock ended"
-        : lockType === "none" && !weekly
-          ? "No lock"
-          : "Off";
-  // The switch works whenever the server would take the change. Turning off
-  // a random text lock shows its words first, and a delay lock starts its wait.
-  const canSwitch = on ? !waiting && entry.status.canTurnOff : entry.status.canTurnOn;
-  const switchTitle = canSwitch
-    ? on
+      : lockType === "none" && !weekly
+        ? "No lock"
+        : "Off";
+  // An entry that is off can always be turned on. One that is on can be
+  // turned off whenever the server would take the change: a random text lock
+  // shows its words first, and a delay lock starts its wait.
+  const canSwitch = !on || (!waiting && entry.status.canTurnOff);
+  const switchTitle = !on
+    ? "Turn on"
+    : canSwitch
       ? "Turn off"
-      : "Turn on"
-    : !on
-      ? "The lock's date has passed. Set a new date, then turn the entry back on."
       : waiting
         ? "The entry turns off when the wait ends."
         : lockType === "until"
@@ -489,10 +486,7 @@ function lockReadout({ lock, status }: EntrySummary, timeZone: string, now: numb
         </>
       );
     case "until":
-      if (status.on) return countdown("Turns off");
-      return status.canTurnOn
-        ? null
-        : statement(`The lock ended ${formatTime(lock.until, timeZone)}.`);
+      return status.on ? countdown("Turns off") : null;
     case "randomText":
       return null;
     case "delay":

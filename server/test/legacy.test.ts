@@ -79,7 +79,6 @@ test("a converted entry still decrypts, and opens at the same hours", () => {
       blocked: true,
       locked: true,
       canTurnOff: false,
-      canTurnOn: false,
       blockChangesAt: "2026-12-02T01:00:00.000Z",
       lockChangesAt: "2026-12-02T01:00:00.000Z",
     });
@@ -94,7 +93,6 @@ test("a converted entry still decrypts, and opens at the same hours", () => {
       blocked: false,
       locked: false,
       canTurnOff: true,
-      canTurnOn: false,
       blockChangesAt: "2026-12-02T03:00:00.000Z",
       lockChangesAt: "2026-12-02T03:00:00.000Z",
     });

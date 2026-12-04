@@ -366,14 +366,28 @@ test("a lock can be tightened while locked, and loosened only while unlocked", a
     blocked: false,
     locked: false,
     canTurnOff: false,
-    canTurnOn: true,
   });
 
-  // A passed date has nothing to turn back on.
-  const passed = await createEntry("Old", "x", until("2026-12-21T14:00:00.000Z"));
-  clock = Date.parse("2026-12-22T00:00:00.000Z");
-  const on = await app.inject({ method: "POST", url: `/api/entries/${passed.id}/on` });
-  assert.equal(on.statusCode, 409);
+  // Once its date has passed, an until-date lock is no lock, on an entry
+  // that was on and on one that was off alike.
+  const wasOn = await createOn("Old", "x", until("2026-12-21T14:00:00.000Z"));
+  const wasOff = await createEntry("Older", "x", until("2026-12-21T14:00:00.000Z"));
+  clock = Date.parse("2026-12-21T14:00:00.000Z");
+  const listed = (await app.inject({ method: "GET", url: "/api/entries" })).json<ListEntriesResponse>();
+  for (const { id } of [wasOn, wasOff]) {
+    const entry = listed.entries.find((e) => e.id === id);
+    assert.deepEqual(entry?.lock, { type: "none" });
+    assert.deepEqual(entry?.status, { on: false, blocked: false, locked: false, canTurnOff: false });
+
+    // Turned back on, it has no lock to hold it on.
+    const on = await app.inject({ method: "POST", url: `/api/entries/${id}/on` });
+    assert.equal(on.statusCode, 200, on.body);
+    assert.deepEqual(on.json<EntrySummary>().lock, { type: "none" });
+    assert.equal(on.json<EntrySummary>().status.locked, false);
+    const off = await app.inject({ method: "POST", url: `/api/entries/${id}/off` });
+    assert.equal(off.statusCode, 200, off.body);
+    assert.equal(off.json<EntrySummary>().status.on, false);
+  }
 });
 
 test("rejects malformed or impossible locks and schedules with a 400 and changes nothing", async () => {
@@ -482,7 +496,6 @@ test("an entry with a delay lock turns off when its wait ends, which moving the 
     blocked: true,
     locked: true,
     canTurnOff: false,
-    canTurnOn: false,
     blockChangesAt: "2026-12-01T18:30:00.000Z",
     lockChangesAt: "2026-12-01T18:30:00.000Z",
   });

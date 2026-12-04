@@ -198,7 +198,10 @@ export function LockEditor({ draft, onChange, timeZone }: Props) {
               />
             </label>
           </div>
-          <p className="hint">The entry turns off by itself then. It cannot be turned off early.</p>
+          <p className="hint">
+            The entry turns off by itself then, and is left with no lock. It cannot be turned off
+            early.
+          </p>
         </div>
       )}
 
