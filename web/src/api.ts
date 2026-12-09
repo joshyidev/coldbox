@@ -83,9 +83,18 @@ export const api = {
   turnOn: (id: string) => call<EntrySummary>("POST", `${entryUrl(id)}/on`),
   /** New words to type for a random text lock; any shown before stop working. */
   startChallenge: (id: string) => call<ChallengeResponse>("POST", `${entryUrl(id)}/lock/challenge`),
-  /** The activity log's newest lines, or the ones older than the line with id `before`. */
-  listActivity: (before?: number) =>
-    call<ActivityResponse>("GET", `/api/activity${before === undefined ? "" : `?before=${before}`}`),
+  /**
+   * The activity log's newest lines, or the ones older than the line with id
+   * `before`. `limit` asks for up to that many in place of the server's usual
+   * number.
+   */
+  listActivity: ({ before, limit }: { before?: number; limit?: number } = {}) => {
+    const query = new URLSearchParams();
+    if (before !== undefined) query.set("before", String(before));
+    if (limit !== undefined) query.set("limit", String(limit));
+    const asked = query.toString();
+    return call<ActivityResponse>("GET", `/api/activity${asked && `?${asked}`}`);
+  },
   /** Removes every line of the activity log. */
   clearActivity: () => call<void>("DELETE", "/api/activity"),
   /** A new backup file of every entry and the key, with the name the server gives it. */

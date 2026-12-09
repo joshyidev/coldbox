@@ -407,10 +407,11 @@ textarea[aria-invalid="true"] {
 /* The Activity page: the log's lines in a card for each day, newest first.
    A line is its time, the entry's name and what happened to the entry. */
 
-/* Its bar holds the button that clears the log, at the end where the Boxes
-   page has its own button. */
+/* Its bar holds the buttons that download the log and clear it, at the end
+   where the Boxes page has its own button. */
 .log-bar {
   justify-content: flex-end;
+  gap: 0.5rem;
 }
 
 .log {

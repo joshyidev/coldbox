@@ -1,30 +1,36 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   ActivityEvent,
   ActivityLine,
   ActivityResponse,
   ScheduleSummary,
 } from "@coldbox/shared";
-import { formatMinutes } from "@coldbox/shared";
-import { api, entryCount, messageOf } from "./api";
+import { ACTIVITY_PAGE_MAX, formatMinutes } from "@coldbox/shared";
+import { api, entryCount, messageOf, saveFile } from "./api";
 import { useNow } from "./clock";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useHour24 } from "./hour24";
+import { logFile } from "./logFile";
 import { describeLock } from "./SettingButtons";
 import { unavailableWhen } from "./unavailable";
 
 /**
  * The activity log: what happened to each entry and when, newest first under
- * its day, and a button that clears it.
+ * its day, a button that downloads it as a file and a button that clears it.
  */
 export function ActivityPage() {
   const [log, setLog] = useState<ActivityResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** Whether older lines are being fetched. */
   const [fetching, setFetching] = useState(false);
+  /** Whether the log is being fetched for its file. */
+  const [downloading, setDownloading] = useState(false);
+  /** Why the last download failed. It shows under the buttons, above the lines. */
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   /** Whether the dialog that asks before clearing the log is open. */
   const [clearing, setClearing] = useState(false);
   const running = useRef(false);
+  const saving = useRef(false);
   const hour24 = useHour24();
   // Often enough for "Today" to move on at midnight.
   const now = useNow(60_000);
@@ -58,7 +64,7 @@ export function ActivityPage() {
     running.current = true;
     setFetching(true);
     try {
-      const older = await api.listActivity(oldest.id);
+      const older = await api.listActivity({ before: oldest.id });
       setLog((shown) =>
         shown && { ...older, lines: [...shown.lines, ...linesBefore(older.lines, shown.lines)] },
       );
@@ -77,9 +83,44 @@ export function ActivityPage() {
     setError(null);
   };
 
+  /** Saves the whole log as a file: every line, and not only the ones on the page. */
+  const download = async () => {
+    if (saving.current) return;
+    saving.current = true;
+    setDownloading(true);
+    setDownloadError(null);
+    try {
+      const whole = await wholeLog();
+      if (whole.lines.length === 0) {
+        // The log was cleared since the page listed it, in another tab, so
+        // there is no file to save and the page empties too.
+        setLog(whole);
+        return;
+      }
+      const lines = whole.lines.map((line) => {
+        const { what, detail = "" } = inWords(line.event, whole.timeZone, hour24);
+        return {
+          at: line.at,
+          entry: line.entry?.name ?? "",
+          event: what,
+          detail: typeof detail === "string" ? detail : `${detail.from} → ${detail.to}`,
+        };
+      });
+      const { name, contents } = logFile(lines, whole.timeZone, Date.now());
+      saveFile(name, contents);
+    } catch (err) {
+      setDownloadError(messageOf(err));
+    } finally {
+      saving.current = false;
+      setDownloading(false);
+    }
+  };
+
   const timeZone = log?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const days = daysOf(log?.lines ?? [], timeZone);
   const today = dayOf(now, timeZone);
+  // With no line on the page there is nothing to download or to clear.
+  const empty = days.length === 0;
 
   return (
     <>
@@ -87,16 +128,28 @@ export function ActivityPage() {
         <button
           type="button"
           className="btn"
+          onClick={() => void download()}
+          {...unavailableWhen(empty || downloading)}
+        >
+          Download log
+        </button>
+        <button
+          type="button"
+          className="btn"
           aria-haspopup="dialog"
           onClick={() => setClearing(true)}
-          // With no line on the page there is nothing to clear.
-          {...unavailableWhen(days.length === 0)}
+          {...unavailableWhen(empty)}
         >
           Clear log
         </button>
       </div>
       <div className="log">
         <h2 className="sr-only">Activity</h2>
+        {downloadError && (
+          <p role="alert" className="error">
+            {downloadError}
+          </p>
+        )}
         {log === null ? (
           !error && <p className="muted">Loading…</p>
         ) : days.length === 0 ? (
@@ -179,14 +232,23 @@ function Line({
       <span className="log-name">{line.entry?.name}</span>
       <span className="log-event">
         <span className="log-what">{what}</span>
-        {detail && <span className="log-detail">{detail}</span>}
+        {detail && (
+          <span className="log-detail">
+            {typeof detail === "string" ? detail : <Change {...detail} />}
+          </span>
+        )}
       </span>
     </li>
   );
 }
 
-/** A setting before and after a change. */
-function Change({ from, to }: { from: string; to: string }) {
+/** A setting before and after a change, each in words. */
+interface Changed {
+  from: string;
+  to: string;
+}
+
+function Change({ from, to }: Changed) {
   return (
     <>
       {from} <span aria-hidden="true">→</span>
@@ -196,14 +258,15 @@ function Change({ from, to }: { from: string; to: string }) {
 }
 
 /**
- * An event in a few words, with a line of detail under them for some. A
- * refusal is marked, so that the page can set it apart.
+ * An event in a few words, with a line of detail under them for some: a
+ * sentence, or a setting before and after a change. A refusal is marked, so
+ * that the page can set it apart.
  */
 function inWords(
   event: ActivityEvent,
   timeZone: string,
   hour24: boolean,
-): { what: string; detail?: ReactNode; refused?: boolean } {
+): { what: string; detail?: string | Changed; refused?: boolean } {
   switch (event.type) {
     case "added":
       return event.restored ? { what: "Added", detail: "Restored from a backup" } : { what: "Added" };
@@ -235,19 +298,17 @@ function inWords(
     case "lockChanged":
       return {
         what: "Lock changed",
-        detail: (
-          <Change
-            from={describeLock(event.from, timeZone, hour24)}
-            to={describeLock(event.to, timeZone, hour24)}
-          />
-        ),
+        detail: {
+          from: describeLock(event.from, timeZone, hour24),
+          to: describeLock(event.to, timeZone, hour24),
+        },
       };
     case "lockEnded":
       return { what: "Lock ended", detail: "Its date passed" };
     case "scheduleChanged":
       return {
         what: "Schedule changed",
-        detail: <Change from={blockedInWords(event.from)} to={blockedInWords(event.to)} />,
+        detail: { from: blockedInWords(event.from), to: blockedInWords(event.to) },
       };
     case "refused": {
       const blocked = "The entry was blocked";
@@ -302,6 +363,20 @@ function withNewest(shown: ActivityResponse | null, newest: ActivityResponse): A
   const added = newest.lines.filter((line) => line.id > first.id);
   if (added.length === newest.lines.length && newest.more) return newest;
   return { ...shown, timeZone: newest.timeZone, lines: [...added, ...shown.lines] };
+}
+
+/**
+ * Every line of the log, newest first. One request brings at most
+ * ACTIVITY_PAGE_MAX lines, so older ones are asked for until none remain.
+ */
+async function wholeLog(): Promise<ActivityResponse> {
+  let page = await api.listActivity({ limit: ACTIVITY_PAGE_MAX });
+  const lines = [...page.lines];
+  for (let oldest = page.lines.at(-1); page.more && oldest; oldest = page.lines.at(-1)) {
+    page = await api.listActivity({ before: oldest.id, limit: ACTIVITY_PAGE_MAX });
+    lines.push(...page.lines);
+  }
+  return { ...page, lines, more: false };
 }
 
 /** Those of `older` that come before every line in `shown`. */
