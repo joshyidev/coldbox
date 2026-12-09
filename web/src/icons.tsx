@@ -93,19 +93,22 @@ export const MoreIcon = () => (
   </Icon>
 );
 
-/** The Coldbox mark: a box with its lid and latch. */
+/** The Coldbox mark: an ice cube that is a safe, with a shine on one corner
+    and a combination dial. */
 export const BoxIcon = () => (
   <svg
     className="icon"
-    viewBox="0 0 20 20"
+    viewBox="0 0 24 24"
     fill="none"
     stroke="currentColor"
-    strokeWidth={1.6}
+    strokeWidth={2}
     strokeLinecap="round"
     strokeLinejoin="round"
     aria-hidden="true"
   >
-    <rect x="3" y="4" width="14" height="12" rx="2.5" />
-    <path d="M3 8.5h14M10 8.5v3" />
+    <path d="M11 2H19A3 3 0 0 1 22 5V19A3 3 0 0 1 19 22H5A3 3 0 0 1 2 19V11" />
+    <path d="M2 7V5A3 3 0 0 1 5 2H7" />
+    <circle cx="12" cy="12" r="5" />
+    <path d="M12 12V9.5" />
   </svg>
 );
