@@ -192,7 +192,7 @@ export function ActivityPage() {
           onConfirm={clear}
           onClose={() => setClearing(false)}
         >
-          <p>Every line will be removed. They cannot be recovered.</p>
+          <p>Every line will be removed and cannot be recovered.</p>
         </ConfirmDialog>
       )}
     </>

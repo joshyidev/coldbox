@@ -429,7 +429,7 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
           }}
           onClose={() => setDialog(null)}
         >
-          <p>Its text cannot be recovered.</p>
+          <p>Entry cannot be recovered once it has been deleted.</p>
         </ConfirmDialog>
       )}
     </li>

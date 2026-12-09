@@ -73,7 +73,7 @@ function howItTurnsOff(lock: SomeLock, timeZone: string, hour24: boolean): strin
       );
     case "randomText":
       return (
-        `To turn it off, you type ${lock.words} random ${lock.words === 1 ? "word" : "words"} ` +
+        `To turn it off, type ${lock.words} random ${lock.words === 1 ? "word" : "words"} ` +
         "exactly. Pasting is turned off."
       );
     case "delay":

@@ -1337,6 +1337,11 @@ html:has(dialog[open]) {
     grid-column: 2;
   }
 
+  /* A line about no single entry has no name, and so no row for one. */
+  .log-name:empty {
+    display: none;
+  }
+
   .choices {
     grid-template-columns: 1fr;
   }

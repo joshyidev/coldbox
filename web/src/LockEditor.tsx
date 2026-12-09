@@ -8,7 +8,8 @@ import {
   type LockType,
   type TimeRangeLock,
 } from "@coldbox/shared";
-import { WEEK_ORDER } from "./week";
+import { useHour24 } from "./hour24";
+import { clockTime, WEEK_ORDER } from "./week";
 import { WeekStrip } from "./WeekStrip";
 
 type DelayUnit = "minutes" | "hours" | "days";
@@ -60,6 +61,7 @@ export function lockFromDraft(draft: LockDraft, timeZone: string): Lock {
     case "none":
       return { type: "none" };
     case "timeRange":
+      if (draft.days.length === 0) throw new Error("Choose at least one day for the range.");
       return draft;
     case "until": {
       const t = zonedDateTimeToInstant(draft.local, timeZone);
@@ -107,6 +109,8 @@ interface Props {
 
 /** The settings of a lock of the draft's type. Choosing the type is the lock dialog's part. */
 export function LockEditor({ draft, onChange, timeZone }: Props) {
+  const hour24 = useHour24();
+
   return (
     <>
       {draft.type === "none" && (
@@ -180,7 +184,7 @@ export function LockEditor({ draft, onChange, timeZone }: Props) {
               draft.end <= draft.start &&
               (draft.end === draft.start
                 ? " The range runs for a full 24 hours."
-                : ` The range runs past midnight, to ${draft.end} the next day.`)}
+                : ` The range runs past midnight, to ${clockTime(draft.end, hour24)} the next day.`)}
           </p>
         </div>
       )}

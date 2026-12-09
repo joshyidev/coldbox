@@ -15,9 +15,18 @@ interface Props
  * never cut short without a word. The count turns red instead, and the form
  * around the field is not sent until the text fits.
  */
-export function EntryTextField({ label, value, onChange, ...rest }: Props) {
+export function EntryTextField({ label, value, onChange, autoFocus, ...rest }: Props) {
   const field = useRef<HTMLTextAreaElement>(null);
   const id = useId();
+
+  // A field that opens focused on text already there starts with the caret
+  // after the text, as a one-line field does. A multi-line field would
+  // otherwise put it before the first character.
+  useEffect(() => {
+    const opened = field.current;
+    if (autoFocus && opened) opened.setSelectionRange(opened.value.length, opened.value.length);
+    // Only as the field opens: later the caret is wherever it was put.
+  }, []);
   const count = characterCount(value);
   const over = count - ENTRY_TEXT_MAX_LENGTH;
 
@@ -43,6 +52,7 @@ export function EntryTextField({ label, value, onChange, ...rest }: Props) {
         required
         autoComplete="off"
         spellCheck={false}
+        autoFocus={autoFocus}
         aria-describedby={`${id}-count`}
         aria-invalid={over > 0 || undefined}
         {...rest}
