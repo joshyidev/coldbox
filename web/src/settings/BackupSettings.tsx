@@ -145,9 +145,9 @@ function RestoreTerms({ check, hour24 }: { check: RestoreCheckResponse; hour24: 
         {incoming === 1 ? "a new entry" : "new entries"}.
       </p>
       <p>
-        {incoming === 1 ? "It keeps" : "Each one keeps"} its schedule and lock, and arrives{" "}
-        {on === 0 ? "off, as it was" : on === incoming ? "on, as it was" : "on or off as it was"}{" "}
-        when the backup was made. The entries in Coldbox now stay as they are.
+        {incoming === 1 ? "It" : "Each one"} will keep its schedule and lock, and will arrive{" "}
+        {on === 0 ? "off" : on === incoming ? "on" : "on or off"}, as it was when the backup was
+        made. Existing entries will stay as they are.
       </p>
       {on > 0 && (
         <p>
