@@ -6,7 +6,7 @@
  */
 :root {
   /* Each colour is its light value and its dark one. Which of the two shows
-     follows the system, unless the Theme setting names one (see theme.ts). */
+     follows the system, unless the Theme setting names one (see settings/theme.ts). */
   color-scheme: light dark;
 
   --bg: light-dark(#f2f4f7, #0b1015);

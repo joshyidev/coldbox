@@ -1,5 +1,5 @@
 import { timeZoneOffset, WEEKDAY_NAMES, type TimeRange } from "@coldbox/shared";
-import { useHour24 } from "./hour24";
+import { useHour24 } from "../settings/hour24";
 import { clockTime, DAY, segmentsOf, WEEK_ORDER } from "./week";
 
 interface Props {

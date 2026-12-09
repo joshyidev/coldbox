@@ -6,13 +6,13 @@ import type {
   ScheduleSummary,
 } from "@coldbox/shared";
 import { ACTIVITY_PAGE_MAX, formatMinutes } from "@coldbox/shared";
-import { api, entryCount, messageOf, saveFile } from "./api";
-import { useNow } from "./clock";
-import { ConfirmDialog } from "./ConfirmDialog";
-import { useHour24 } from "./hour24";
+import { api, entryCount, messageOf, saveFile } from "../api";
+import { describeLock } from "../boxes/SettingButtons";
+import { useHour24 } from "../settings/hour24";
+import { useNow } from "../ui/clock";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
+import { unavailableWhen } from "../ui/unavailable";
 import { logFile } from "./logFile";
-import { describeLock } from "./SettingButtons";
-import { unavailableWhen } from "./unavailable";
 
 /**
  * The activity log: what happened to each entry and when, newest first under

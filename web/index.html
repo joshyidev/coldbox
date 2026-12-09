@@ -9,7 +9,7 @@
     <title>Coldbox</title>
     <script>
       // The Theme setting, put on the page before its first paint so that a
-      // reload never shows the other theme first. src/theme.ts holds the rest.
+      // reload never shows the other theme first. src/settings/theme.ts holds the rest.
       try {
         const theme = localStorage.getItem("coldbox.theme");
         if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;

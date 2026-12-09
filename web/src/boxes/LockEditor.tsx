@@ -8,7 +8,7 @@ import {
   type LockType,
   type TimeRangeLock,
 } from "@coldbox/shared";
-import { useHour24 } from "./hour24";
+import { useHour24 } from "../settings/hour24";
 import { clockTime, WEEK_ORDER } from "./week";
 import { WeekStrip } from "./WeekStrip";
 

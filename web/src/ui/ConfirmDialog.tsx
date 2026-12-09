@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { messageOf } from "./api";
+import { messageOf } from "../api";
 import { Modal } from "./Modal";
 
 interface Props {

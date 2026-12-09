@@ -1,7 +1,7 @@
 import { useState, type PointerEvent } from "react";
 import { timeZoneOffset, WEEKDAY_NAMES, type Weekday } from "@coldbox/shared";
-import { useHour24 } from "./hour24";
-import { CloseIcon } from "./icons";
+import { useHour24 } from "../settings/hour24";
+import { CloseIcon } from "../ui/icons";
 import {
   clockTime,
   DAY,

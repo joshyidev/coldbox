@@ -16,7 +16,7 @@ import type {
   UpdateEntryRequest,
 } from "@coldbox/shared";
 import { BACKUP_FILE_EXTENSION, CLOCK_HEADER } from "@coldbox/shared";
-import { hour24 } from "./hour24";
+import { hour24 } from "./settings/hour24";
 
 /** What a request carries: a value to send as JSON, or a file's text to send as it is. */
 type Payload = { json: unknown } | { file: string };

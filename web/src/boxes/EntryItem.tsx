@@ -5,18 +5,18 @@ import {
   type Lock,
   type Schedule,
 } from "@coldbox/shared";
-import { api, messageOf } from "./api";
+import { api, messageOf } from "../api";
+import { Countdown, useNow, WaitBar } from "../ui/clock";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
+import { CheckIcon, CopyIcon, EditIcon, EyeIcon, EyeOffIcon, LockIcon, UnlockIcon } from "../ui/icons";
+import { Menu } from "../ui/Menu";
+import { unavailableWhen } from "../ui/unavailable";
 import { ChallengeForm } from "./ChallengeForm";
-import { ConfirmDialog } from "./ConfirmDialog";
-import { Countdown, useNow, WaitBar } from "./clock";
 import { EntryTextField } from "./EntryTextField";
-import { CheckIcon, CopyIcon, EditIcon, EyeIcon, EyeOffIcon, LockIcon, UnlockIcon } from "./icons";
 import { LockDialog } from "./LockDialog";
-import { Menu } from "./Menu";
 import { ScheduleDialog } from "./ScheduleDialog";
 import { SettingButtons } from "./SettingButtons";
 import { TurnOnDialog } from "./TurnOnDialog";
-import { unavailableWhen } from "./unavailable";
 import { WeekStrip } from "./WeekStrip";
 
 /** How long an action runs before the card's controls show it is busy. */

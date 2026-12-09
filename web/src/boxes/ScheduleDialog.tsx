@@ -1,10 +1,10 @@
 import { useId, useState, type KeyboardEvent } from "react";
 import { WEEKDAY_NAMES, type Schedule, type Weekday } from "@coldbox/shared";
-import { messageOf } from "./api";
-import { useNow } from "./clock";
-import { useHour24 } from "./hour24";
-import { PlusIcon } from "./icons";
-import { Modal } from "./Modal";
+import { messageOf } from "../api";
+import { useHour24 } from "../settings/hour24";
+import { useNow } from "../ui/clock";
+import { PlusIcon } from "../ui/icons";
+import { Modal } from "../ui/Modal";
 import {
   joinSegments,
   rangesOf,

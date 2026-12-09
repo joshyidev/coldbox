@@ -1,7 +1,7 @@
+import { clockTime } from "../boxes/week";
 import { BackupSettings } from "./BackupSettings";
 import { setHour24, useHour24 } from "./hour24";
 import { setTheme, useTheme, type Theme } from "./theme";
-import { clockTime } from "./week";
 
 const THEMES: readonly [Theme, string][] = [
   ["system", "System"],

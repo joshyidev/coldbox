@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ListEntriesResponse } from "@coldbox/shared";
-import { api, messageOf } from "./api";
+import { api, messageOf } from "../api";
+import { PlusIcon } from "../ui/icons";
 import { EntryItem } from "./EntryItem";
-import { PlusIcon } from "./icons";
 import { NewEntryForm } from "./NewEntryForm";
 
 /** Longest delay setTimeout accepts. */

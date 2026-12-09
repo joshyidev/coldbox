@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type SyntheticEvent } from "react";
 import { CHALLENGE_ANSWER_MAX_LENGTH } from "@coldbox/shared";
-import { unavailableWhen } from "./unavailable";
+import { unavailableWhen } from "../ui/unavailable";
 
 interface Props {
   /** The words to type, as the server sent them. */

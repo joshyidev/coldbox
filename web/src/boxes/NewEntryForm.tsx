@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { ENTRY_NAME_MAX_LENGTH } from "@coldbox/shared";
-import { api, messageOf } from "./api";
+import { api, messageOf } from "../api";
+import { Modal } from "../ui/Modal";
 import { EntryTextField } from "./EntryTextField";
-import { Modal } from "./Modal";
 
 interface Props {
   /** Called once the entry is added, so the list can reload. */

@@ -1,9 +1,9 @@
 import { useEffect, type MouseEvent } from "react";
-import { ActivityPage } from "./ActivityPage";
-import { BoxesPage } from "./BoxesPage";
-import { BoxIcon } from "./icons";
+import { ActivityPage } from "./activity/ActivityPage";
+import { BoxesPage } from "./boxes/BoxesPage";
 import { navigate, PAGES, usePath, type Page } from "./router";
-import { SettingsPage } from "./SettingsPage";
+import { SettingsPage } from "./settings/SettingsPage";
+import { BoxIcon } from "./ui/icons";
 
 /** The header with its tabs, and under it the page the address names. */
 export function App() {

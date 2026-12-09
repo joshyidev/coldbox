@@ -5,10 +5,10 @@ import {
   type RestoreCheckResponse,
   type RestoreResponse,
 } from "@coldbox/shared";
-import { api, entryCount, messageOf, saveFile } from "./api";
-import { ConfirmDialog } from "./ConfirmDialog";
+import { api, entryCount, messageOf, saveFile } from "../api";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
+import { unavailableWhen } from "../ui/unavailable";
 import { useHour24 } from "./hour24";
-import { unavailableWhen } from "./unavailable";
 
 /** A backup file the owner chose: its text, and what restoring it would do. */
 interface Chosen {

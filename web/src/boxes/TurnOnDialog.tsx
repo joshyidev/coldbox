@@ -1,7 +1,7 @@
 import { formatMinutes, type Lock, type Schedule } from "@coldbox/shared";
-import { formatTime } from "./api";
-import { ConfirmDialog } from "./ConfirmDialog";
-import { useHour24 } from "./hour24";
+import { formatTime } from "../api";
+import { useHour24 } from "../settings/hour24";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { rangeInWords } from "./week";
 
 type SomeLock = Exclude<Lock, { type: "none" }>;

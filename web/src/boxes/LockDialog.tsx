@@ -1,6 +1,7 @@
 import { useId, useState, type KeyboardEvent } from "react";
 import type { Lock, LockType } from "@coldbox/shared";
-import { messageOf } from "./api";
+import { messageOf } from "../api";
+import { Modal } from "../ui/Modal";
 import {
   draftFromLock,
   emptyDraft,
@@ -9,7 +10,6 @@ import {
   lockFromDraft,
   type LockDraft,
 } from "./LockEditor";
-import { Modal } from "./Modal";
 
 const LOCK_TYPES = Object.keys(LOCK_TYPE_LABELS) as LockType[];
 

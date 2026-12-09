@@ -1,8 +1,8 @@
 import { formatMinutes, type Lock, type Schedule } from "@coldbox/shared";
-import { formatTime } from "./api";
-import { useHour24 } from "./hour24";
-import { CalendarIcon, LockIcon } from "./icons";
-import { unavailableWhen } from "./unavailable";
+import { formatTime } from "../api";
+import { useHour24 } from "../settings/hour24";
+import { CalendarIcon, LockIcon } from "../ui/icons";
+import { unavailableWhen } from "../ui/unavailable";
 import { daysInWords, segmentsOf, timeSpan, WEEK_ORDER } from "./week";
 
 interface Props {

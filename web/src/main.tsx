@@ -1,8 +1,8 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { startTheme } from "./settings/theme";
 import "./styles.css";
-import { startTheme } from "./theme";
 
 startTheme();
 
