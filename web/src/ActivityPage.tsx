@@ -6,7 +6,7 @@ import type {
   ScheduleSummary,
 } from "@coldbox/shared";
 import { formatMinutes } from "@coldbox/shared";
-import { api, messageOf } from "./api";
+import { api, entryCount, messageOf } from "./api";
 import { useNow } from "./clock";
 import { useHour24 } from "./hour24";
 import { describeLock } from "./SettingButtons";
@@ -169,7 +169,7 @@ function inWords(
 ): { what: string; detail?: ReactNode; refused?: boolean } {
   switch (event.type) {
     case "added":
-      return { what: "Added" };
+      return event.restored ? { what: "Added", detail: "Restored from a backup" } : { what: "Added" };
     case "revealed":
       return { what: "Text revealed" };
     case "textEdited":
@@ -230,6 +230,13 @@ function inWords(
     }
     case "challengeFailed":
       return { what: "Typing challenge failed", detail: "The words did not match", refused: true };
+    case "backedUp":
+      return { what: "Backup made", detail: `Of ${entryCount(event.entries)}` };
+    case "restored": {
+      const leftOut =
+        event.unreadable > 0 ? `, and left out ${event.unreadable} that could not be read` : "";
+      return { what: "Backup restored", detail: `Added ${entryCount(event.added)}${leftOut}` };
+    }
   }
 }
 

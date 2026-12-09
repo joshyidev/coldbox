@@ -14,7 +14,8 @@ export type RefusedAction = "reveal" | "editText" | "turnOff" | "setLock" | "set
 
 /** What one line of the log records. None of it is ever entry text. */
 export type ActivityEvent =
-  | { type: "added" }
+  /** `restored` marks an entry that a restore brought in from a backup file. */
+  | { type: "added"; restored?: true }
   /** The text was sent to the page, to be shown, copied or edited. */
   | { type: "revealed" }
   | { type: "textEdited" }
@@ -39,7 +40,15 @@ export type ActivityEvent =
   /** A request was refused because the entry was blocked or locked. */
   | { type: "refused"; action: RefusedAction }
   /** The words typed for a random text lock did not match. */
-  | { type: "challengeFailed" };
+  | { type: "challengeFailed" }
+  /** A backup file of every entry was made and sent. The line is about no single entry. */
+  | { type: "backedUp"; entries: number }
+  /**
+   * A backup file was restored: `added` of its entries came in as new
+   * entries, each with a line of its own, and `unreadable` of them could not
+   * be read and were left out. The line is about no single entry.
+   */
+  | { type: "restored"; added: number; unreadable: number };
 
 export interface ActivityLine {
   /** Counts up in the order the lines were written. */

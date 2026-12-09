@@ -1,3 +1,4 @@
+import { BackupSettings } from "./BackupSettings";
 import { setHour24, useHour24 } from "./hour24";
 import { setTheme, useTheme, type Theme } from "./theme";
 import { clockTime } from "./week";
@@ -8,7 +9,7 @@ const THEMES: readonly [Theme, string][] = [
   ["dark", "Dark"],
 ];
 
-/** The Settings page: the theme, and the clock that times are written on. */
+/** The Settings page: the theme, the clock that times are written on, and backups. */
 export function SettingsPage() {
   const theme = useTheme();
   const hour24 = useHour24();
@@ -43,6 +44,7 @@ export function SettingsPage() {
           </div>
         </div>
       </div>
+      <BackupSettings />
     </div>
   );
 }

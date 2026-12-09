@@ -12,10 +12,12 @@ import type {
   ErrorResponse,
   ListEntriesResponse,
   Lock,
+  RestoreCheckResponse,
+  RestoreResponse,
   RevealedEntry,
   Schedule,
 } from "@coldbox/shared";
-import { CLOCK_HEADER } from "@coldbox/shared";
+import { BACKUP_MAX_BYTES, CLOCK_HEADER } from "@coldbox/shared";
 import { ActivityLog } from "../src/activity.ts";
 import { buildApp } from "../src/app.ts";
 import { openDatabase } from "../src/db.ts";
@@ -660,4 +662,112 @@ test("the activity log lists what happened, newest first and a page at a time", 
     const write = await app.inject({ method, url: "/api/activity" });
     assert.equal(write.statusCode, 404, method);
   }
+});
+
+test("a backup is sent as a file to save, and restored from the file's text", async () => {
+  const bank = await createOn("Bank", "hunter2", { type: "delay", minutes: 90 });
+  await createEntry("Notes", "second text");
+
+  const made = await app.inject({ method: "POST", url: "/api/backup" });
+  assert.equal(made.statusCode, 200, made.body);
+  assert.equal(
+    made.headers["content-disposition"],
+    'attachment; filename="coldbox-backup-2026-12-01-1200.coldbox"',
+  );
+  assert.equal(made.headers["content-type"], "application/json; charset=utf-8");
+  assert.equal(made.headers["cache-control"], "no-store");
+  assert.equal(made.body.includes("hunter2"), false);
+  // Making one is logged, so it is not something a link or a prefetch can do.
+  assert.equal((await app.inject({ method: "GET", url: "/api/backup" })).statusCode, 404);
+
+  const send = (url: string, payload: string, type = "text/plain") =>
+    app.inject({ method: "POST", url, payload, headers: { "content-type": type } });
+
+  const checked = await send("/api/restore/check", made.body);
+  assert.equal(checked.statusCode, 200, checked.body);
+  assert.deepEqual(checked.json<RestoreCheckResponse>(), {
+    madeAt: "2026-12-01T17:00:00.000Z",
+    incoming: 2,
+    unreadable: 0,
+    timeZone: "America/New_York",
+  });
+  const listed = async () =>
+    (await app.inject({ method: "GET", url: "/api/entries" })).json<ListEntriesResponse>().entries;
+  assert.equal((await listed()).length, 2);
+
+  clock += MINUTE;
+  const restored = await send("/api/restore", made.body);
+  assert.equal(restored.statusCode, 200, restored.body);
+  assert.deepEqual(restored.json<RestoreResponse>(), { added: 2, unreadable: 0 });
+  assert.equal(restored.body.includes("hunter2"), false);
+
+  const entries = await listed();
+  assert.deepEqual(
+    entries.map((entry) => [entry.name, entry.lock.type, entry.status.on, entry.id === bank.id]),
+    [
+      ["Bank", "delay", true, true],
+      ["Bank", "delay", false, false],
+      ["Notes", "none", false, false],
+      ["Notes", "none", false, false],
+    ],
+  );
+  // The entry that was here is still blocked; the one that came in is off.
+  const here = await app.inject({ method: "POST", url: `/api/entries/${bank.id}/reveal` });
+  assert.equal(here.statusCode, 423);
+  const copy = await app.inject({ method: "POST", url: `/api/entries/${entries[1]!.id}/reveal` });
+  assert.equal(copy.json<RevealedEntry>().text, "hunter2");
+
+  const log = await app.inject({ method: "GET", url: "/api/activity?limit=6" });
+  assert.deepEqual(
+    log.json<ActivityResponse>().lines.map((line) => [line.entry?.name, line.event]),
+    [
+      ["Bank", { type: "revealed" }],
+      ["Bank", { type: "refused", action: "reveal" }],
+      ["Notes", { type: "added", restored: true }],
+      ["Bank", { type: "added", restored: true }],
+      [undefined, { type: "restored", added: 2, unreadable: 0 }],
+      [undefined, { type: "backedUp", entries: 2 }],
+    ],
+  );
+});
+
+test("only a backup file's text is restored, and it may be larger than other requests", async () => {
+  await createEntry("Bank", "hunter2");
+  const { body: file } = await app.inject({ method: "POST", url: "/api/backup" });
+  const notABackup = { error: "This file is not a Coldbox backup." };
+
+  for (const url of ["/api/restore/check", "/api/restore"]) {
+    const send = (payload: string | undefined, type = "text/plain") =>
+      app.inject({ method: "POST", url, payload, headers: { "content-type": type } });
+
+    const words = await send("hunter2");
+    assert.equal(words.statusCode, 400, url);
+    assert.deepEqual(words.json(), notABackup, url);
+    // The file itself is the body, not JSON that holds it.
+    const asJson = await send(file, "application/json");
+    assert.equal(asJson.statusCode, 400, url);
+    assert.deepEqual(asJson.json(), notABackup, url);
+    const empty = await app.inject({ method: "POST", url });
+    assert.equal(empty.statusCode, 400, url);
+    assert.deepEqual(empty.json(), notABackup, url);
+    const newer = await send(file.replace('"version":1', '"version":2'));
+    assert.equal(newer.statusCode, 400, url);
+    assert.match(newer.json<ErrorResponse>().error, /newer version of Coldbox/, url);
+
+    const fromElsewhere = await app.inject({
+      method: "POST",
+      url,
+      payload: file,
+      headers: { "content-type": "text/plain", origin: "https://evil.example" },
+    });
+    assert.equal(fromElsewhere.statusCode, 403, url);
+
+    // Past the size other requests may have, and up to a backup's own.
+    const padded = await send(file + " ".repeat(2 * 1024 * 1024));
+    assert.equal(padded.statusCode, 200, `${url} ${padded.body.slice(0, 200)}`);
+    const tooLarge = await send(" ".repeat(BACKUP_MAX_BYTES + 1));
+    assert.equal(tooLarge.statusCode, 413, url);
+  }
+  // Only the padded file was restored, once.
+  assert.equal(db.prepare("SELECT count(*) AS n FROM entries").get()?.n, 2);
 });

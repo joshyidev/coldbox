@@ -379,6 +379,22 @@ textarea[aria-invalid="true"] {
   background: var(--surface);
 }
 
+/* A setting that is a button: as wide as its words, with a few lines under
+   it on what it does. */
+.pref .btn {
+  justify-self: start;
+}
+
+.pref .hint {
+  max-width: 34rem;
+}
+
+/* What the last restore did. */
+.restored {
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
 /* The Activity page: the log's lines in a card for each day, newest first.
    A line is its time, the entry's name and what happened to the entry. */
 

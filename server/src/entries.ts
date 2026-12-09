@@ -4,11 +4,14 @@ import type {
   ActivityEvent,
   EntrySummary,
   Lock,
+  RestoreCheckResponse,
+  RestoreResponse,
   RevealedEntry,
   Schedule,
 } from "@coldbox/shared";
 import { ActivityLog, changesBetween, refusalOf } from "./activity.ts";
-import { decryptText, encryptText, type Sealed } from "./crypto.ts";
+import { backupFileName, readBackup, writeBackup, type Backup } from "./backup.ts";
+import { DecryptionError, decryptText, encryptText, type Sealed } from "./crypto.ts";
 import {
   decide,
   evaluateLock,
@@ -25,6 +28,7 @@ import {
 import { randomWords } from "./words.ts";
 
 const SUMMARY_COLUMNS = "id, name, created_at, updated_at, schedule, lock, lock_on";
+const STORED_COLUMNS = `${SUMMARY_COLUMNS}, nonce, ciphertext, tag`;
 /** How every stored until-date lock begins: `parseLock` writes the type first. */
 const UNTIL_LOCK_PREFIX = '{"type":"until"';
 
@@ -41,10 +45,22 @@ interface SummaryRow {
   lock_on: number;
 }
 
-interface FullRow extends SummaryRow {
+/** An entry as its row holds it, which is also how a backup file keeps it (backup.ts). */
+export interface StoredEntry extends SummaryRow {
   nonce: Uint8Array;
   ciphertext: Uint8Array;
   tag: Uint8Array;
+}
+
+/** An entry about to be added: by its owner, or by a restore from a backup file. */
+interface NewEntry {
+  name: string;
+  text: string;
+  /** Epoch milliseconds. A restored entry keeps the dates it had. */
+  createdAt: number;
+  updatedAt: number;
+  /** Its schedule and lock, off. */
+  state: LockState;
 }
 
 /**
@@ -176,32 +192,9 @@ export class EntryStore {
     schedule: Schedule = NO_LOCK.schedule,
   ): EntrySummary {
     const clock = this.#clock();
-    const scheduled = allowed(decide(NO_LOCK, { type: "setSchedule", schedule }, clock));
-    const state = allowed(decide(scheduled, { type: "setLock", lock }, clock));
-    const id = randomUUID();
-    const scheduleJson = JSON.stringify(state.schedule);
-    const lockJson = JSON.stringify(state.lock);
-    const sealed = encryptText(this.#key, text, entryAad(id, scheduleJson, lockJson, state.on));
+    const state = newEntryState(schedule, lock, clock);
     return this.#transaction(() => {
-      const row = this.#db
-        .prepare(
-          `INSERT INTO entries
-             (id, name, nonce, ciphertext, tag, created_at, updated_at, schedule, lock, lock_on)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           RETURNING ${SUMMARY_COLUMNS}`,
-        )
-        .get(
-          id,
-          name.trim(),
-          sealed.nonce,
-          sealed.ciphertext,
-          sealed.tag,
-          clock.now,
-          clock.now,
-          scheduleJson,
-          lockJson,
-          state.on ? 1 : 0,
-        ) as unknown as SummaryRow;
+      const row = this.#insert({ name, text, createdAt: clock.now, updatedAt: clock.now, state });
       // A schedule or a lock it was added with reads as a change from a new
       // entry's own.
       this.#record(row, clock, [{ type: "added" }, ...changesBetween(NO_LOCK, state)]);
@@ -389,6 +382,126 @@ export class EntryStore {
     if (failure !== undefined) throw failure;
   }
 
+  /**
+   * A backup file of every entry and the key (backup.ts), with the name to
+   * save it under. Allowed at any time: nothing in it is plaintext.
+   */
+  backup(): { name: string; contents: string } {
+    const clock = this.#clock();
+    const entries = this.#db
+      .prepare(`SELECT ${STORED_COLUMNS} FROM entries ORDER BY name COLLATE NOCASE, created_at`)
+      .all() as unknown as StoredEntry[];
+    const contents = writeBackup({ madeAt: clock.now, key: this.#key, entries });
+    // Logged before the file leaves, so a backup that cannot be logged fails.
+    this.#activity.record(clock.now, { type: "backedUp", entries: entries.length });
+    return { name: backupFileName(clock.now, this.timeZone), contents };
+  }
+
+  /** What restoring `file`, the text of a backup file, would do. Changes nothing. */
+  checkRestore(file: string): RestoreCheckResponse {
+    const backup = readBackup(file);
+    const incoming = this.#incoming(backup, this.#clock());
+    return {
+      madeAt: new Date(backup.madeAt).toISOString(),
+      incoming: incoming.length,
+      unreadable: backup.entries.length - incoming.length,
+      timeZone: this.timeZone,
+    };
+  }
+
+  /**
+   * Adds the entries of `file`, the text of a backup file, as new entries.
+   * The entries already here stay as they are, and so does the key: each
+   * text is decrypted with the backup's key and sealed again under this one.
+   *
+   * No lock is asked, here or in the backup: a restore is allowed at any
+   * time, and every entry it adds arrives off with its schedule and lock.
+   * That makes it a way past any block or lock, so each restore is logged.
+   * Either every entry that can be read comes in, or none does.
+   */
+  restore(file: string): RestoreResponse {
+    const clock = this.#clock();
+    const backup = readBackup(file);
+    const incoming = this.#incoming(backup, clock);
+    const result: RestoreResponse = {
+      added: incoming.length,
+      unreadable: backup.entries.length - incoming.length,
+    };
+    return this.#transaction(() => {
+      this.#activity.record(clock.now, { type: "restored", ...result });
+      for (const entry of incoming) {
+        this.#record(this.#insert(entry), clock, [{ type: "added", restored: true }]);
+      }
+      return result;
+    });
+  }
+
+  /**
+   * The entries of `backup` that can be read, each as a restore brings it
+   * in: its text, decrypted with the backup's key, and its schedule and
+   * lock, off. An until-date lock whose date has passed is no lock, as it is
+   * for an entry that was here when it passed (`settleLock`).
+   *
+   * An entry cannot be read when its text does not decrypt, or when its
+   * schedule or lock is not one an entry could be given. Changing an entry's
+   * schedule, lock or on/off state in the file leaves it unreadable too: the
+   * text is bound to them, as it is in the database.
+   */
+  #incoming(backup: Backup, clock: LockClock): NewEntry[] {
+    const incoming: NewEntry[] = [];
+    for (const row of backup.entries) {
+      try {
+        const text = decryptText(backup.key, sealedOf(row), aadOf(row));
+        const { schedule, lock } = settleLock({ ...stateOf(row), on: false }, clock);
+        incoming.push({
+          name: row.name,
+          text,
+          createdAt: row.created_at,
+          updatedAt: row.updated_at,
+          state: newEntryState(schedule, lock, clock),
+        });
+      } catch (err) {
+        const unreadable =
+          err instanceof DecryptionError ||
+          err instanceof DamagedEntryError ||
+          err instanceof LockRefusalError;
+        if (!unreadable) throw err;
+      }
+    }
+    return incoming;
+  }
+
+  /**
+   * Writes the row of a new entry, which gets an id of its own and has its
+   * text sealed under this store's key. The caller logs it, in the same
+   * transaction.
+   */
+  #insert({ name, text, createdAt, updatedAt, state }: NewEntry): SummaryRow {
+    const id = randomUUID();
+    const scheduleJson = JSON.stringify(state.schedule);
+    const lockJson = JSON.stringify(state.lock);
+    const sealed = encryptText(this.#key, text, entryAad(id, scheduleJson, lockJson, state.on));
+    return this.#db
+      .prepare(
+        `INSERT INTO entries
+           (id, name, nonce, ciphertext, tag, created_at, updated_at, schedule, lock, lock_on)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         RETURNING ${SUMMARY_COLUMNS}`,
+      )
+      .get(
+        id,
+        name.trim(),
+        sealed.nonce,
+        sealed.ciphertext,
+        sealed.tag,
+        createdAt,
+        updatedAt,
+        scheduleJson,
+        lockJson,
+        state.on ? 1 : 0,
+      ) as unknown as SummaryRow;
+  }
+
   #change(id: string, action: EntryAction): EntrySummary | undefined {
     const clock = this.#clock();
     const found = this.#load(id, clock);
@@ -402,7 +515,7 @@ export class EntryStore {
    * saved and logged (`settle`). Whatever the caller goes on to do is then
    * logged after it.
    */
-  #load(id: string, clock: LockClock): { row: FullRow; state: LockState } | undefined {
+  #load(id: string, clock: LockClock): { row: StoredEntry; state: LockState } | undefined {
     const row = this.#get(id);
     if (!row) return undefined;
     const state = this.#stateOf(row);
@@ -430,7 +543,7 @@ export class EntryStore {
    * The pending step is kept only once both are saved.
    */
   #apply(
-    row: FullRow,
+    row: StoredEntry,
     before: LockState,
     next: LockState,
     clock: LockClock,
@@ -455,7 +568,7 @@ export class EntryStore {
    * edited in the database file therefore fails here instead of taking the
    * change.
    */
-  #save(row: FullRow, next: LockState): SummaryRow {
+  #save(row: StoredEntry, next: LockState): SummaryRow {
     const scheduleJson = JSON.stringify(next.schedule);
     const lockJson = JSON.stringify(next.lock);
     if (
@@ -509,15 +622,14 @@ export class EntryStore {
     }
   }
 
-  #get(id: string): FullRow | undefined {
+  #get(id: string): StoredEntry | undefined {
     return this.#db
-      .prepare(`SELECT ${SUMMARY_COLUMNS}, nonce, ciphertext, tag FROM entries WHERE id = ?`)
-      .get(id) as FullRow | undefined;
+      .prepare(`SELECT ${STORED_COLUMNS} FROM entries WHERE id = ?`)
+      .get(id) as StoredEntry | undefined;
   }
 
-  #decrypt(row: FullRow): string {
-    const sealed: Sealed = { nonce: row.nonce, ciphertext: row.ciphertext, tag: row.tag };
-    return decryptText(this.#key, sealed, aadOf(row));
+  #decrypt(row: StoredEntry): string {
+    return decryptText(this.#key, sealedOf(row), aadOf(row));
   }
 
   /** The row's stored state, with any pending step kept in memory. */
@@ -540,6 +652,19 @@ export function countEntries(db: DatabaseSync): number {
 function allowed(decision: Decision): LockState {
   if (!decision.allowed) throw new LockRefusalError(decision);
   return decision.state;
+}
+
+/**
+ * The state a new entry starts in with `schedule` and `lock`: off, whatever
+ * its lock. Throws LockRefusalError for a lock that cannot be set now.
+ */
+function newEntryState(schedule: Schedule, lock: Lock, clock: LockClock): LockState {
+  const scheduled = allowed(decide(NO_LOCK, { type: "setSchedule", schedule }, clock));
+  return allowed(decide(scheduled, { type: "setLock", lock }, clock));
+}
+
+function sealedOf(row: StoredEntry): Sealed {
+  return { nonce: row.nonce, ciphertext: row.ciphertext, tag: row.tag };
 }
 
 /** The associated data the row's text is sealed under. */

@@ -6,6 +6,8 @@ import type {
   ErrorResponse,
   ListEntriesResponse,
   Lock,
+  RestoreCheckResponse,
+  RestoreResponse,
   RevealedEntry,
   Schedule,
   SetLockRequest,
@@ -13,18 +15,23 @@ import type {
   TurnOffRequest,
   UpdateEntryRequest,
 } from "@coldbox/shared";
-import { CLOCK_HEADER } from "@coldbox/shared";
+import { BACKUP_FILE_EXTENSION, CLOCK_HEADER } from "@coldbox/shared";
 import { hour24 } from "./hour24";
 
-async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
+/** What a request carries: a value to send as JSON, or a file's text to send as it is. */
+type Payload = { json: unknown } | { file: string };
+
+/** Sends a request and gives back the response, or throws what the server said was wrong. */
+async function send(method: string, url: string, payload?: Payload): Promise<Response> {
   // A refusal's times come on the clock the page writes its own on.
   const headers: Record<string, string> = { [CLOCK_HEADER]: hour24() ? "24" : "12" };
   const init: RequestInit = { method, headers };
   // The server rejects an empty body sent as JSON, so the header goes only
   // with a body.
-  if (body !== undefined) {
-    headers["content-type"] = "application/json";
-    init.body = JSON.stringify(body);
+  if (payload !== undefined) {
+    const json = "json" in payload;
+    headers["content-type"] = json ? "application/json" : "text/plain";
+    init.body = json ? JSON.stringify(payload.json) : payload.file;
   }
   let res: Response;
   try {
@@ -36,7 +43,17 @@ async function call<T>(method: string, url: string, body?: unknown): Promise<T> 
     const data = (await res.json().catch(() => null)) as Partial<ErrorResponse> | null;
     throw new Error(data?.error ?? `Request failed (${res.status})`);
   }
+  return res;
+}
+
+async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const res = await send(method, url, body === undefined ? undefined : { json: body });
   return (res.status === 204 ? undefined : await res.json()) as T;
+}
+
+/** Sends a backup file's text, which the server alone reads. */
+async function callWithFile<T>(url: string, file: string): Promise<T> {
+  return (await (await send("POST", url, { file })).json()) as T;
 }
 
 const entryUrl = (id: string) => `/api/entries/${encodeURIComponent(id)}`;
@@ -69,7 +86,38 @@ export const api = {
   /** The activity log's newest lines, or the ones older than the line with id `before`. */
   listActivity: (before?: number) =>
     call<ActivityResponse>("GET", `/api/activity${before === undefined ? "" : `?before=${before}`}`),
+  /** A new backup file of every entry and the key, with the name the server gives it. */
+  makeBackup: async (): Promise<{ name: string; contents: Blob }> => {
+    const res = await send("POST", "/api/backup");
+    const named = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "");
+    return {
+      name: named?.[1] ?? `coldbox-backup${BACKUP_FILE_EXTENSION}`,
+      contents: await res.blob(),
+    };
+  },
+  /** What restoring `file`, a backup file's text, would do. Asking changes nothing. */
+  checkRestore: (file: string) => callWithFile<RestoreCheckResponse>("/api/restore/check", file),
+  /** Adds the entries of `file`, a backup file's text, as new entries that start off. */
+  restore: (file: string) => callWithFile<RestoreResponse>("/api/restore", file),
 };
+
+/** Hands the browser a file to save under `name`, as a click on a download link does. */
+export function saveFile(name: string, contents: Blob): void {
+  const url = URL.createObjectURL(contents);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  // The browser reads the file after the click, so it is let go a while later.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+/** A number of entries in words: "no entries", "1 entry", "5 entries". */
+export function entryCount(n: number): string {
+  return n === 0 ? "no entries" : `${n} ${n === 1 ? "entry" : "entries"}`;
+}
 
 /**
  * For example "Tue, Dec 1, 10:00 PM EST", in the server's time zone, or

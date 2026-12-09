@@ -1,7 +1,12 @@
-import Fastify, { type FastifyInstance, type FastifyServerOptions } from "fastify";
+import Fastify, {
+  type FastifyInstance,
+  type FastifyReply,
+  type FastifyServerOptions,
+} from "fastify";
 import fastifyStatic from "@fastify/static";
 import {
   ACTIVITY_PAGE_MAX,
+  BACKUP_MAX_BYTES,
   CHALLENGE_ANSWER_MAX_LENGTH,
   CLOCK_HEADER,
   ENTRY_NAME_MAX_LENGTH,
@@ -13,6 +18,8 @@ import {
   type ErrorResponse,
   type HealthResponse,
   type ListEntriesResponse,
+  type RestoreCheckResponse,
+  type RestoreResponse,
   type RevealedEntry,
   type SetLockRequest,
   type SetScheduleRequest,
@@ -20,6 +27,7 @@ import {
   type UpdateEntryRequest,
 } from "@coldbox/shared";
 import type { ActivityLog } from "./activity.ts";
+import { InvalidBackupError } from "./backup.ts";
 import { DecryptionError } from "./crypto.ts";
 import { DamagedEntryError, LockRefusalError, type EntryStore } from "./entries.ts";
 import { parseLock, parseSchedule } from "./locks.ts";
@@ -274,6 +282,32 @@ export async function buildApp({ entries, activity, webRoot, logger = false }: A
     }),
   );
 
+  // A backup file of every entry and the key, sent as a download. A POST,
+  // because each backup made is logged.
+  app.post("/api/backup", async (_request, reply) => {
+    const { name, contents } = entries.backup();
+    return sendBackupFile(reply, name, contents);
+  });
+
+  // A backup file arrives as the request's body, in plain text: the file as
+  // it is, so that the server alone decides whether it is a backup. Checking
+  // one changes nothing; it says what restoring the file would do.
+  const takesBackupFile = { bodyLimit: BACKUP_MAX_BYTES };
+  app.post(
+    "/api/restore/check",
+    takesBackupFile,
+    async (request): Promise<RestoreCheckResponse> =>
+      entries.checkRestore(backupFileOf(request.body)),
+  );
+
+  // Adds the file's entries as new entries, each one off, at any time. The
+  // entries already here stay as they are.
+  app.post(
+    "/api/restore",
+    takesBackupFile,
+    async (request): Promise<RestoreResponse> => entries.restore(backupFileOf(request.body)),
+  );
+
   if (webRoot !== undefined) {
     await app.register(fastifyStatic, { root: webRoot });
   }
@@ -291,6 +325,20 @@ export async function buildApp({ entries, activity, webRoot, logger = false }: A
 }
 
 const noSuchEntry: ErrorResponse = { error: "No such entry" };
+
+/** The text of the backup file a request carries. */
+function backupFileOf(body: unknown): string {
+  if (typeof body !== "string") throw new InvalidBackupError("This file is not a Coldbox backup.");
+  return body;
+}
+
+/** Sends a backup file for the browser to save under `name`. */
+function sendBackupFile(reply: FastifyReply, name: string, contents: string) {
+  return reply
+    .header("content-disposition", `attachment; filename="${name}"`)
+    .type("application/json; charset=utf-8")
+    .send(contents);
+}
 
 function isLocalHostname(hostname: string): boolean {
   return LOCAL_HOSTNAMES.has(hostname.toLowerCase());
