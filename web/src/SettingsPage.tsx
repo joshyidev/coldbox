@@ -9,7 +9,10 @@ const THEMES: readonly [Theme, string][] = [
   ["dark", "Dark"],
 ];
 
-/** The Settings page: the theme, the clock that times are written on, and backups. */
+/**
+ * The Settings page: the theme, the clock that times are written on, and
+ * backups. Under them, the app's version.
+ */
 export function SettingsPage() {
   const theme = useTheme();
   const hour24 = useHour24();
@@ -45,6 +48,7 @@ export function SettingsPage() {
         </div>
       </div>
       <BackupSettings />
+      <p className="version">Version {__APP_VERSION__}</p>
     </div>
   );
 }

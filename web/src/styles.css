@@ -395,6 +395,15 @@ textarea[aria-invalid="true"] {
   font-weight: 500;
 }
 
+/* Under the settings: the app's version, on the page's centre line. */
+.version {
+  margin-top: 0.5rem;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+  text-align: center;
+}
+
 /* The Activity page: the log's lines in a card for each day, newest first.
    A line is its time, the entry's name and what happened to the entry. */
 

@@ -246,7 +246,7 @@ test("every page address gets the frontend, so a tab survives a reload", async (
     webRoot,
   });
   try {
-    for (const url of ["/", "/activity", "/settings", "/about"]) {
+    for (const url of ["/", "/activity", "/settings"]) {
       const res = await withWeb.inject({ method: "GET", url });
       assert.equal(res.statusCode, 200, url);
       assert.match(String(res.headers["content-type"]), /^text\/html/, url);

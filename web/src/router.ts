@@ -5,7 +5,6 @@ export const PAGES = [
   { path: "/", label: "Boxes" },
   { path: "/activity", label: "Activity" },
   { path: "/settings", label: "Settings" },
-  { path: "/about", label: "About" },
 ] as const;
 
 export type Page = (typeof PAGES)[number];
