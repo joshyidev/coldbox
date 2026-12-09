@@ -85,10 +85,7 @@ export interface DelayLock {
 export type Lock = NoLock | TimeRangeLock | UntilLock | RandomTextLock | DelayLock;
 export type LockType = Lock["type"];
 
-/**
- * Most blocks one weekly schedule can have. A schedule lock from before
- * schedules existed converts to at most 7 × 52 blocks (server/src/legacy.ts).
- */
+/** Most blocks one weekly schedule can have. */
 export const SCHEDULE_MAX_BLOCKS = 500;
 /** Most words a random text lock can ask for. */
 export const RANDOM_TEXT_MAX_WORDS = 100;

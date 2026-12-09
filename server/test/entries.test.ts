@@ -5,7 +5,7 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { EntrySummary, Lock, Schedule } from "@coldbox/shared";
-import { DecryptionError, encryptText } from "../src/crypto.ts";
+import { DecryptionError } from "../src/crypto.ts";
 import { DATABASE_FILE_NAME, openDatabase } from "../src/db.ts";
 import { EntryStore, LockRefusalError } from "../src/entries.ts";
 import { WORDS } from "../src/words.ts";
@@ -417,30 +417,6 @@ test("each change to the schedule, the lock or on and off seals the text again",
     store.setSchedule(id, NO_BLOCKS);
     store.turnOff(id);
     assert.deepEqual(sealedOf(id), before);
-  } finally {
-    db.close();
-  }
-});
-
-test("entries saved before locks existed still decrypt", () => {
-  const key = randomBytes(32);
-  const { db, store } = openStore(undefined, key);
-  try {
-    // A row as the first version wrote it: no lock or schedule columns, and
-    // only the id in the associated data.
-    const id = "0b9f3c9e-8a43-4b0e-9a57-1f2d3c4b5a69";
-    const sealed = encryptText(key, "old secret", Buffer.from(`coldbox/entry/v1/${id}`));
-    db.prepare(
-      `INSERT INTO entries (id, name, nonce, ciphertext, tag, created_at, updated_at)
-       VALUES (?, 'Old', ?, ?, ?, 0, 0)`,
-    ).run(id, sealed.nonce, sealed.ciphertext, sealed.tag);
-
-    assert.deepEqual(store.list()[0]?.lock, { type: "none" });
-    assert.deepEqual(store.list()[0]?.schedule, ALWAYS);
-    assert.equal(store.reveal(id)?.text, "old secret");
-    store.setLock(id, { type: "until", until: "2099-01-01T00:00:00.000Z" });
-    store.turnOn(id);
-    assert.throws(() => store.reveal(id), refused(423));
   } finally {
     db.close();
   }

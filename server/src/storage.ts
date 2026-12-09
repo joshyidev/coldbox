@@ -8,8 +8,6 @@ export interface Storage {
   db: DatabaseSync;
   key: StoredKey;
   entries: EntryStore;
-  /** How many entries had a schedule lock, from before schedules existed, and were converted. */
-  convertedScheduleLocks: number;
 }
 
 /**
@@ -18,9 +16,6 @@ export interface Storage {
  * A missing key file is generated only while the database holds no entries.
  * If entries exist, this throws instead: a new key could not decrypt them,
  * and starting anyway would make them look lost.
- *
- * Entries still holding a schedule lock are converted here, because sealing
- * them again under their new schedule and lock takes the key.
  */
 export async function openStorage(
   dataDir: string,
@@ -42,8 +37,7 @@ export async function openStorage(
         { cause: err },
       );
     }
-    const entries = new EntryStore(db, key.key, options);
-    return { db, key, entries, convertedScheduleLocks: entries.convertScheduleLocks() };
+    return { db, key, entries: new EntryStore(db, key.key, options) };
   } catch (err) {
     db.close();
     throw err;

@@ -46,7 +46,7 @@ export interface LockState {
   pending?: PendingTurnOff;
 }
 
-/** The state of a new entry, and of every entry before locks existed. */
+/** The state of a new entry until its schedule and lock are set. */
 export const NO_LOCK: LockState = {
   schedule: { type: "always" },
   lock: { type: "none" },

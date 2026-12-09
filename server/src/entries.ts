@@ -1,12 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { EntrySummary, Lock, RevealedEntry, Schedule } from "@coldbox/shared";
-import { DecryptionError, decryptText, encryptText, type Sealed } from "./crypto.ts";
-import { convertStoredScheduleLock, type ConvertedScheduleLock } from "./legacy.ts";
+import { decryptText, encryptText, type Sealed } from "./crypto.ts";
 import {
   decide,
   evaluateLock,
-  InvalidLockError,
   NO_LOCK,
   parseLock,
   parseSchedule,
@@ -40,26 +38,18 @@ interface FullRow extends SummaryRow {
   tag: Uint8Array;
 }
 
-const NO_LOCK_JSON = JSON.stringify(NO_LOCK.lock);
-const ALWAYS_JSON = JSON.stringify(NO_LOCK.schedule);
-
 /**
  * Associated data bound to an entry's ciphertext. Binding the id means a
  * ciphertext copied onto another row fails to decrypt instead of showing up
  * under the wrong entry. Binding the schedule, the lock and the on/off state
  * means editing them in the database file leaves the entry undecryptable
  * rather than readable.
- *
- * An entry that is off with no lock keeps the associated data entries had
- * before locks existed, and one blocked at all times keeps what entries had
- * before schedules existed, so those still decrypt. Setting either on a row
- * by hand gains nothing, because it changes the associated data too.
  */
 function entryAad(id: string, scheduleJson: string, lockJson: string, on: boolean): Buffer {
-  let aad = `coldbox/entry/v1/${id}`;
-  if (lockJson !== NO_LOCK_JSON || on) aad += `/lock/${on ? "on" : "off"}/${lockJson}`;
-  if (scheduleJson !== ALWAYS_JSON) aad += `/schedule/${scheduleJson}`;
-  return Buffer.from(aad, "utf8");
+  return Buffer.from(
+    `coldbox/entry/v1/${id}/lock/${on ? "on" : "off"}/${lockJson}/schedule/${scheduleJson}`,
+    "utf8",
+  );
 }
 
 /** Thrown when the lock rules refuse an action on an entry. */
@@ -321,55 +311,6 @@ export class EntryStore {
     }
   }
 
-  /**
-   * Converts every entry that still has a schedule lock, from before
-   * schedules and locks were split, and returns how many it converted. The
-   * schedule and lock are bound to the ciphertext, so each entry's text is
-   * decrypted under the old lock and sealed again under the new settings;
-   * that is why this runs at startup, once the key is loaded, and not as a
-   * database migration.
-   *
-   * An entry whose text does not decrypt is left exactly as it was, to be
-   * tried again at the next start: with the wrong key file in place, changing
-   * its settings would leave it unreadable under the right one too. Until
-   * then it reads as what it would become (`stateOf`), and stays unreadable.
-   */
-  convertScheduleLocks(): number {
-    const rows = this.#db
-      .prepare(`SELECT ${SUMMARY_COLUMNS}, nonce, ciphertext, tag FROM entries`)
-      .all() as unknown as FullRow[];
-    const update = this.#db.prepare(
-      "UPDATE entries SET schedule = ?, lock = ?, nonce = ?, ciphertext = ?, tag = ? WHERE id = ?",
-    );
-    let converted = 0;
-    for (const row of rows) {
-      let next: ConvertedScheduleLock | undefined;
-      let text: string;
-      try {
-        next = convertStoredScheduleLock(JSON.parse(row.lock));
-        if (!next) continue;
-        text = this.#decrypt(row);
-      } catch (err) {
-        // A lock too damaged to read is reported when the entry is next read.
-        if (
-          err instanceof SyntaxError ||
-          err instanceof InvalidLockError ||
-          err instanceof DecryptionError
-        ) {
-          continue;
-        }
-        throw err;
-      }
-      const scheduleJson = JSON.stringify(next.schedule);
-      const lockJson = JSON.stringify(next.lock);
-      const aad = entryAad(row.id, scheduleJson, lockJson, row.lock_on === 1);
-      const sealed = encryptText(this.#key, text, aad);
-      update.run(scheduleJson, lockJson, sealed.nonce, sealed.ciphertext, sealed.tag, row.id);
-      converted++;
-    }
-    return converted;
-  }
-
   #changeLock(id: string, action: EntryAction): EntrySummary | undefined {
     const row = this.#get(id);
     if (!row) return undefined;
@@ -459,13 +400,9 @@ function aadOf(row: SummaryRow): Buffer {
 
 function stateOf(row: SummaryRow): LockState {
   try {
-    const lock: unknown = JSON.parse(row.lock);
-    // A schedule lock that startup could not convert, because the text does
-    // not decrypt under it, reads as what it would become.
-    const converted = convertStoredScheduleLock(lock);
     return {
-      schedule: converted?.schedule ?? parseSchedule(JSON.parse(row.schedule)),
-      lock: converted?.lock ?? parseLock(lock),
+      schedule: parseSchedule(JSON.parse(row.schedule)),
+      lock: parseLock(JSON.parse(row.lock)),
       on: row.lock_on === 1,
     };
   } catch (err) {

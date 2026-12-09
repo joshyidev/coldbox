@@ -7,7 +7,7 @@
 // the hour skipped in spring does not happen that day, and one in the hour
 // repeated in autumn happens twice.
 
-import { timeZoneOffset, type TimeRange, type Weekday } from "@coldbox/shared";
+import { timeZoneOffset, type TimeRange } from "@coldbox/shared";
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -90,38 +90,6 @@ export function isWithin(inner: WeekHours, outer: WeekHours): boolean {
   return inner.intervals.every(([from, to]) =>
     outer.intervals.some(([outerFrom, outerTo]) => outerFrom <= from && to <= outerTo),
   );
-}
-
-/**
- * `hours` as time ranges, each within one day. Days with the same times
- * share a range. The hours must fall on whole minutes, as compiled ranges do.
- */
-export function toRanges(hours: WeekHours): TimeRange[] {
-  const daysByTimes = new Map<string, Weekday[]>();
-  for (const [from, to] of hours.intervals) {
-    for (let day = Math.floor(from / DAY); day * DAY < to; day++) {
-      const start = Math.max(from, day * DAY) - day * DAY;
-      // Up to midnight is written as ending at 00:00, which is at or before
-      // any start, so it reads back as the end of the same day.
-      const end = (Math.min(to, (day + 1) * DAY) - day * DAY) % DAY;
-      const times = `${clockTime(start)}-${clockTime(end)}`;
-      const days = daysByTimes.get(times);
-      if (days) days.push(day as Weekday);
-      else daysByTimes.set(times, [day as Weekday]);
-    }
-  }
-  return [...daysByTimes].map(([times, days]) => ({
-    days,
-    start: times.slice(0, 5),
-    end: times.slice(6),
-  }));
-}
-
-/** "HH:MM" for a whole number of minutes after midnight, given in milliseconds. */
-function clockTime(ms: number): string {
-  const minutes = ms / MINUTE;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
 }
 
 export interface HoursState {

@@ -890,8 +890,6 @@ test("rejects malformed locks and schedules with a message that says what is wro
   const locks: [unknown, RegExp][] = [
     [null, /needs a type/],
     [{ type: "forever" }, /must be "none", "timeRange", "until", "randomText" or "delay"/],
-    // The lock type from before schedules existed is no longer a lock.
-    [{ type: "schedule", windows: [block] }, /must be "none", "timeRange"/],
     [{ type: "none", days: [] }, /unknown field "days"/],
     [{ type: "timeRange" }, /needs a mode: "lock" or "unlock"/],
     [{ ...range, mode: "open" }, /needs a mode: "lock" or "unlock"/],

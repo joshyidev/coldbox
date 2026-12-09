@@ -457,8 +457,6 @@ test("rejects malformed or impossible locks and schedules with a 400 and changes
   const cases: [object, RegExp][] = [
     [{ lock: { type: "forever" } }, /lock type must be/],
     [{ lock: "timeRange" }, /must be object/],
-    // The lock type from before schedules existed.
-    [{ lock: { type: "schedule", windows: [{ days: [1], start: "09:00", end: "17:00" }] } }, /lock type must be/],
     [{ lock: { ...range, mode: "sometimes" } }, /needs a mode/],
     [{ lock: { ...range, days: [0, 1, 2, 3, 4, 5, 6], end: "09:00" } }, /no unlocked hours/],
     [{ lock: { type: "until", until: "2026-11-01T00:00:00Z" } }, /must be in the future/],

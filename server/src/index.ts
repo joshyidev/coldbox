@@ -43,13 +43,6 @@ app.log.info(
     : "loaded the existing encryption key",
 );
 
-if (storage.convertedScheduleLocks > 0) {
-  app.log.info(
-    { entries: storage.convertedScheduleLocks },
-    "converted schedule locks to a schedule and a time range lock",
-  );
-}
-
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {
     app.log.info({ signal }, "shutting down");
