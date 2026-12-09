@@ -25,7 +25,7 @@ export function App() {
       <header className="top">
         <h1 className="brand">
           <BoxIcon />
-          coldbox
+          Coldbox
         </h1>
         <nav className="nav" aria-label="Pages">
           {PAGES.map((page) => (

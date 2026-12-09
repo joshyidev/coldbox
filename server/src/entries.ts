@@ -59,7 +59,10 @@ interface NewEntry {
   /** Epoch milliseconds. A restored entry keeps the dates it had. */
   createdAt: number;
   updatedAt: number;
-  /** Its schedule and lock, off. */
+  /**
+   * Its schedule and lock, and whether it is on. An entry its owner adds is
+   * off; a restored one is on if it was when the backup was made.
+   */
   state: LockState;
 }
 
@@ -404,6 +407,7 @@ export class EntryStore {
     return {
       madeAt: new Date(backup.madeAt).toISOString(),
       incoming: incoming.length,
+      on: countOn(incoming),
       unreadable: backup.entries.length - incoming.length,
       timeZone: this.timeZone,
     };
@@ -414,10 +418,13 @@ export class EntryStore {
    * The entries already here stay as they are, and so does the key: each
    * text is decrypted with the backup's key and sealed again under this one.
    *
-   * No lock is asked, here or in the backup: a restore is allowed at any
-   * time, and every entry it adds arrives off with its schedule and lock.
-   * That makes it a way past any block or lock, so each restore is logged.
-   * Either every entry that can be read comes in, or none does.
+   * A restore is allowed at any time, and no lock is asked for it. Each
+   * entry it adds keeps its schedule and lock, and arrives on or off as it
+   * was when the backup was made. So an entry that was on in the backup is
+   * as blocked and as locked here as any other entry that is on, and a
+   * restore is no way past its schedule or lock. A backup made while an
+   * entry was off does bring in a readable copy of it, so each restore is
+   * logged. Either every entry that can be read comes in, or none does.
    */
   restore(file: string): RestoreResponse {
     const clock = this.#clock();
@@ -425,12 +432,22 @@ export class EntryStore {
     const incoming = this.#incoming(backup, clock);
     const result: RestoreResponse = {
       added: incoming.length,
+      on: countOn(incoming),
       unreadable: backup.entries.length - incoming.length,
     };
     return this.#transaction(() => {
-      this.#activity.record(clock.now, { type: "restored", ...result });
+      this.#activity.record(clock.now, {
+        type: "restored",
+        added: result.added,
+        unreadable: result.unreadable,
+      });
       for (const entry of incoming) {
-        this.#record(this.#insert(entry), clock, [{ type: "added", restored: true }]);
+        this.#record(this.#insert(entry), clock, [
+          { type: "added", restored: true },
+          // An entry that arrives on gets the line that turning it on
+          // leaves, so the log shows it on from here.
+          ...(entry.state.on ? [{ type: "turnedOn" } as const] : []),
+        ]);
       }
       return result;
     });
@@ -438,27 +455,31 @@ export class EntryStore {
 
   /**
    * The entries of `backup` that can be read, each as a restore brings it
-   * in: its text, decrypted with the backup's key, and its schedule and
-   * lock, off. An until-date lock whose date has passed is no lock, as it is
-   * for an entry that was here when it passed (`settleLock`).
+   * in: its text, decrypted with the backup's key, its schedule and lock,
+   * and on or off as the backup has it. What time has done since the backup
+   * was made counts, as it does for an entry that was here all along
+   * (`settleLock`): an until-date lock whose date has passed is no lock, and
+   * its entry is off. A delay lock's wait that was running is not in a
+   * backup, so its entry arrives on with no wait.
    *
    * An entry cannot be read when its text does not decrypt, or when its
    * schedule or lock is not one an entry could be given. Changing an entry's
    * schedule, lock or on/off state in the file leaves it unreadable too: the
-   * text is bound to them, as it is in the database.
+   * text is bound to them, as it is in the database. So an entry that was on
+   * cannot be brought in off by editing the file.
    */
   #incoming(backup: Backup, clock: LockClock): NewEntry[] {
     const incoming: NewEntry[] = [];
     for (const row of backup.entries) {
       try {
         const text = decryptText(backup.key, sealedOf(row), aadOf(row));
-        const { schedule, lock } = settleLock({ ...stateOf(row), on: false }, clock);
+        const { schedule, lock, on } = settleLock(stateOf(row), clock);
         incoming.push({
           name: row.name,
           text,
           createdAt: row.created_at,
           updatedAt: row.updated_at,
-          state: newEntryState(schedule, lock, clock),
+          state: newEntryState(schedule, lock, clock, on),
         });
       } catch (err) {
         const unreadable =
@@ -656,11 +677,25 @@ function allowed(decision: Decision): LockState {
 
 /**
  * The state a new entry starts in with `schedule` and `lock`: off, whatever
- * its lock. Throws LockRefusalError for a lock that cannot be set now.
+ * its lock, unless `on` says that it arrives on, as a restored entry can.
+ * Throws LockRefusalError for a lock that cannot be set now.
  */
-function newEntryState(schedule: Schedule, lock: Lock, clock: LockClock): LockState {
+function newEntryState(
+  schedule: Schedule,
+  lock: Lock,
+  clock: LockClock,
+  on = false,
+): LockState {
   const scheduled = allowed(decide(NO_LOCK, { type: "setSchedule", schedule }, clock));
-  return allowed(decide(scheduled, { type: "setLock", lock }, clock));
+  const locked = allowed(decide(scheduled, { type: "setLock", lock }, clock));
+  // Turned on last: an entry with no lock takes another lock type only while
+  // it is off.
+  return on ? allowed(decide(locked, { type: "turnOn" }, clock)) : locked;
+}
+
+/** How many of `entries` are on. */
+function countOn(entries: readonly NewEntry[]): number {
+  return entries.filter((entry) => entry.state.on).length;
 }
 
 function sealedOf(row: StoredEntry): Sealed {

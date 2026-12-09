@@ -738,6 +738,7 @@ test("a backup is sent as a file to save, and restored from the file's text", as
   assert.deepEqual(checked.json<RestoreCheckResponse>(), {
     madeAt: "2026-12-01T17:00:00.000Z",
     incoming: 2,
+    on: 1,
     unreadable: 0,
     timeZone: "America/New_York",
   });
@@ -748,7 +749,7 @@ test("a backup is sent as a file to save, and restored from the file's text", as
   clock += MINUTE;
   const restored = await send("/api/restore", made.body);
   assert.equal(restored.statusCode, 200, restored.body);
-  assert.deepEqual(restored.json<RestoreResponse>(), { added: 2, unreadable: 0 });
+  assert.deepEqual(restored.json<RestoreResponse>(), { added: 2, on: 1, unreadable: 0 });
   assert.equal(restored.body.includes("hunter2"), false);
 
   const entries = await listed();
@@ -756,24 +757,34 @@ test("a backup is sent as a file to save, and restored from the file's text", as
     entries.map((entry) => [entry.name, entry.lock.type, entry.status.on, entry.id === bank.id]),
     [
       ["Bank", "delay", true, true],
-      ["Bank", "delay", false, false],
+      ["Bank", "delay", true, false],
       ["Notes", "none", false, false],
       ["Notes", "none", false, false],
     ],
   );
-  // The entry that was here is still blocked; the one that came in is off.
+  // The entry that was here is still blocked, and so is the copy of it that
+  // came in on. The entry that was off came in off.
   const here = await app.inject({ method: "POST", url: `/api/entries/${bank.id}/reveal` });
   assert.equal(here.statusCode, 423);
   const copy = await app.inject({ method: "POST", url: `/api/entries/${entries[1]!.id}/reveal` });
-  assert.equal(copy.json<RevealedEntry>().text, "hunter2");
+  assert.equal(copy.statusCode, 423);
+  assert.equal(copy.body.includes("hunter2"), false);
+  const notes = entries.filter((entry) => entry.name === "Notes");
+  for (const { id } of notes) {
+    const shown = await app.inject({ method: "POST", url: `/api/entries/${id}/reveal` });
+    assert.equal(shown.json<RevealedEntry>().text, "second text");
+  }
 
-  const log = await app.inject({ method: "GET", url: "/api/activity?limit=6" });
+  const log = await app.inject({ method: "GET", url: "/api/activity?limit=9" });
   assert.deepEqual(
     log.json<ActivityResponse>().lines.map((line) => [line.entry?.name, line.event]),
     [
-      ["Bank", { type: "revealed" }],
+      ["Notes", { type: "revealed" }],
+      ["Notes", { type: "revealed" }],
+      ["Bank", { type: "refused", action: "reveal" }],
       ["Bank", { type: "refused", action: "reveal" }],
       ["Notes", { type: "added", restored: true }],
+      ["Bank", { type: "turnedOn" }],
       ["Bank", { type: "added", restored: true }],
       [undefined, { type: "restored", added: 2, unreadable: 0 }],
       [undefined, { type: "backedUp", entries: 2 }],

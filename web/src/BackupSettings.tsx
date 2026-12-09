@@ -19,7 +19,7 @@ interface Chosen {
 /**
  * The Settings page's card for backups: a button that downloads one, and a
  * button that restores from one. A restore asks first, with how many entries
- * will come in.
+ * will come in and how many of them will arrive on.
  */
 export function BackupSettings() {
   const hour24 = useHour24();
@@ -101,7 +101,8 @@ export function BackupSettings() {
           onChange={choose}
         />
         <p id="restore-hint" className="hint">
-          Existing entries will stay as they are. Imported entries will arrive off.
+          Existing entries will stay as they are. Imported entries will arrive on or off, as
+          they were when the backup was made.
         </p>
         {restored && (
           <p role="status" className="restored">
@@ -130,7 +131,7 @@ export function BackupSettings() {
 
 /** What a restore will do, for the dialog that asks before it. */
 function RestoreTerms({ check, hour24 }: { check: RestoreCheckResponse; hour24: boolean }) {
-  const { madeAt, incoming, unreadable, timeZone } = check;
+  const { madeAt, incoming, on, unreadable, timeZone } = check;
   const made = new Date(madeAt).toLocaleString(undefined, {
     timeZone,
     dateStyle: "medium",
@@ -144,9 +145,18 @@ function RestoreTerms({ check, hour24 }: { check: RestoreCheckResponse; hour24: 
         {incoming === 1 ? "a new entry" : "new entries"}.
       </p>
       <p>
-        {incoming === 1 ? "It keeps" : "Each one keeps"} its schedule and lock, and arrives off.
-        The entries in Coldbox now stay as they are.
+        {incoming === 1 ? "It keeps" : "Each one keeps"} its schedule and lock, and arrives{" "}
+        {on === 0 ? "off, as it was" : on === incoming ? "on, as it was" : "on or off as it was"}{" "}
+        when the backup was made. The entries in Coldbox now stay as they are.
       </p>
+      {on > 0 && (
+        <p>
+          <b>{arrivingOn(incoming, on)} will arrive on.</b>{" "}
+          {on === 1 ? "Its schedule and lock apply" : "Their schedules and locks apply"} at once. A
+          schedule blocks the text, and a lock keeps the entry from being turned off until its
+          condition is met.
+        </p>
+      )}
       {unreadable > 0 && (
         <p className="error">
           {entryCount(unreadable)} in the backup cannot be read, because the file or the{" "}
@@ -156,6 +166,12 @@ function RestoreTerms({ check, hour24 }: { check: RestoreCheckResponse; hour24: 
       )}
     </>
   );
+}
+
+/** Which of the `incoming` entries arrive on, as the start of a sentence: "3 of them". */
+function arrivingOn(incoming: number, on: number): string {
+  if (incoming === 1) return "It";
+  return on === incoming ? `All ${on}` : `${on} of them`;
 }
 
 /** Why a backup with no entry to bring in is not restored. */
@@ -169,11 +185,12 @@ function nothingToRestore(unreadable: number): string {
 }
 
 /** What a restore did, in a sentence or two. */
-function whatCameIn({ added, unreadable }: RestoreResponse): string {
+function whatCameIn({ added, on, unreadable }: RestoreResponse): string {
+  const each = on === 0 ? "each one off" : on === added ? "each one on" : `${on} of them on`;
   const came =
     added === 1
-      ? "Restored 1 entry, which is off. It is listed on the Boxes page."
-      : `Restored ${entryCount(added)}, each one off. They are listed on the Boxes page.`;
+      ? `Restored 1 entry, which is ${on === 1 ? "on" : "off"}. It is listed on the Boxes page.`
+      : `Restored ${entryCount(added)}, ${each}. They are listed on the Boxes page.`;
   if (unreadable === 0) return came;
   return `${came} ${entryCount(unreadable)} could not be read and ${unreadable === 1 ? "was" : "were"} left out.`;
 }

@@ -11,8 +11,16 @@ export const BACKUP_MAX_BYTES = 64 * 1024 * 1024;
 export interface RestoreCheckResponse {
   /** ISO 8601 time the backup was made. */
   madeAt: string;
-  /** How many entries would come in, each as a new entry that starts off. */
+  /**
+   * How many entries would come in, each as a new entry that is on or off as
+   * it was when the backup was made.
+   */
   incoming: number;
+  /**
+   * How many of them would arrive on, so blocked by their schedules and held
+   * by their locks from the moment they arrive.
+   */
+  on: number;
   /**
    * How many entries in the file cannot be read: the text does not decrypt
    * under the backup's key, or the schedule or lock makes no sense. They
@@ -25,8 +33,10 @@ export interface RestoreCheckResponse {
 
 /** What a restore did. */
 export interface RestoreResponse {
-  /** How many entries were added, each one off. */
+  /** How many entries were added. */
   added: number;
+  /** How many of them arrived on. */
+  on: number;
   /** How many entries in the file could not be read, and were left out. */
   unreadable: number;
 }

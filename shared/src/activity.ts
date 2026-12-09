@@ -14,7 +14,10 @@ export type RefusedAction = "reveal" | "editText" | "turnOff" | "setLock" | "set
 
 /** What one line of the log records. None of it is ever entry text. */
 export type ActivityEvent =
-  /** `restored` marks an entry that a restore brought in from a backup file. */
+  /**
+   * `restored` marks an entry that a restore brought in from a backup file.
+   * One that arrived on has a `turnedOn` line after it.
+   */
   | { type: "added"; restored?: true }
   /** The text was sent to the page, to be shown, copied or edited. */
   | { type: "revealed" }

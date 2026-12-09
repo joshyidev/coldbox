@@ -307,8 +307,8 @@ export async function buildApp({ entries, activity, webRoot, logger = false }: A
       entries.checkRestore(backupFileOf(request.body)),
   );
 
-  // Adds the file's entries as new entries, each one off, at any time. The
-  // entries already here stay as they are.
+  // Adds the file's entries as new entries, at any time, each on or off as it
+  // was when the backup was made. The entries already here stay as they are.
   app.post(
     "/api/restore",
     takesBackupFile,

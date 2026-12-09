@@ -69,6 +69,11 @@ const kept = ({ name, schedule, lock, createdAt, updatedAt }: EntrySummary) => (
   updatedAt,
 });
 
+/** Whether an entry is on, blocked and locked. */
+const held = ({ status }: EntrySummary) => [status.on, status.blocked, status.locked];
+
+const refused = (err: unknown) => err instanceof LockRefusalError && err.statusCode === 423;
+
 const invalid = (message: RegExp) => (err: unknown) =>
   err instanceof InvalidBackupError && err.statusCode === 400 && message.test(err.message);
 
@@ -151,10 +156,12 @@ test("a backup file is named for its time in the server's time zone", () => {
   );
 });
 
-test("a backup restored after a wipe brings back every entry with its schedule and lock, each one off", async () => {
+test("a backup restored after a wipe brings back every entry with its schedule and lock, on or off as it was", async () => {
   const clocks = { now: NOON, monotonic: 0 };
   const options = { now: () => clocks.now, monotonic: () => clocks.monotonic, timeZone: NY };
   const texts = ["bank", "card", "diary", "email", "forum"].map((name) => `text-marker-${name}`);
+
+  const until: Lock & { type: "until" } = { type: "until", until: "2026-12-10T14:00:00.000Z" };
 
   const source = await openStorage(sourceDir.path, options);
   let before: EntrySummary[];
@@ -164,7 +171,6 @@ test("a backup restored after a wipe brings back every entry with its schedule a
     entries.turnOn(entries.create("Bank", texts[0]!, TUESDAY_EVENINGS, TUESDAY_DAYTIME).id);
     const card = entries.create("Card", "text-marker-before-edit");
     entries.turnOn(card.id);
-    const until: Lock = { type: "until", until: "2026-12-10T14:00:00.000Z" };
     entries.turnOn(entries.create("Diary", texts[2]!, until).id);
     entries.create("Email", texts[3]!, { type: "randomText", words: 4 }, { type: "weekly", blocks: [] });
     const forum = entries.create("Forum", texts[4]!, { type: "delay", minutes: 90 });
@@ -177,16 +183,13 @@ test("a backup restored after a wipe brings back every entry with its schedule a
     entries.turnOn(card.id);
 
     before = entries.list();
-    assert.deepEqual(
-      before.map((entry) => [entry.status.on, entry.status.blocked, entry.status.locked]),
-      [
-        [true, true, true],
-        [true, true, false],
-        [true, true, true],
-        [false, false, false],
-        [true, true, true],
-      ],
-    );
+    assert.deepEqual(before.map(held), [
+      [true, true, true],
+      [true, true, false],
+      [true, true, true],
+      [false, false, false],
+      [true, true, true],
+    ]);
     file = entries.backup().contents;
   } finally {
     source.db.close();
@@ -203,42 +206,74 @@ test("a backup restored after a wipe brings back every entry with its schedule a
     assert.deepEqual(target.entries.checkRestore(file), {
       madeAt: "2026-12-01T17:01:00.000Z",
       incoming: 5,
+      on: 4,
       unreadable: 0,
       timeZone: NY,
     });
     assert.equal(target.entries.count(), 0);
     assert.deepEqual(target.activity.list().lines, []);
 
-    assert.deepEqual(target.entries.restore(file), { added: 5, unreadable: 0 });
+    assert.deepEqual(target.entries.restore(file), { added: 5, on: 4, unreadable: 0 });
     const after = target.entries.list();
     assert.deepEqual(after.map(kept), before.map(kept));
-    assert.deepEqual(
-      after.map((entry) => entry.status),
-      before.map(() => OFF),
-    );
+    // On or off, blocked and locked as each one was.
+    assert.deepEqual(after.map(held), before.map(held));
     // Each is a new entry, under an id of its own.
     const ids = new Set([...before, ...after].map((entry) => entry.id));
     assert.equal(ids.size, 10);
 
     assert.deepEqual(linesOf(target.activity), [
       [undefined, { type: "restored", added: 5, unreadable: 0 }],
-      ...before.map(({ name }) => [name, { type: "added", restored: true }]),
+      ...before.flatMap(({ name, status }) => [
+        [name, { type: "added", restored: true }],
+        ...(status.on ? [[name, { type: "turnedOn" }]] : []),
+      ]),
     ]);
 
-    // Off, every one is readable, and can be turned on under its lock again.
+    const [bank, card, diary, email, forum] = after.map((entry) => entry.id) as [
+      string,
+      string,
+      string,
+      string,
+      string,
+    ];
+    const { entries } = target;
+    // The one that was off is readable. The four that were on are blocked.
+    assert.equal(entries.reveal(email)?.text, texts[3]);
+    for (const id of [bank, card, diary, forum]) assert.throws(() => entries.reveal(id), refused);
+    // None of the locked ones can be turned off, loosened or left without a lock.
+    assert.throws(() => entries.turnOff(bank), refused);
+    assert.throws(() => entries.turnOff(diary), refused);
+    for (const id of [bank, diary, forum]) {
+      assert.throws(() => entries.setLock(id, { type: "none" }), refused);
+      assert.throws(() => entries.setSchedule(id, { type: "weekly", blocks: [] }), refused);
+    }
+
+    // Each comes off only the way its lock allows. With no lock, at once.
+    assert.equal(entries.turnOff(card)?.status.on, false);
+    assert.equal(entries.reveal(card)?.text, texts[1]);
+    // With a delay lock, after its whole wait: the one that was running when
+    // the backup was made did not come along.
+    const waiting = entries.turnOff(forum);
     assert.deepEqual(
-      after.map((entry) => target.entries.reveal(entry.id)?.text),
-      texts,
+      [waiting?.status.on, waiting?.status.lockChangesAt],
+      [true, new Date(clocks.now + 90 * MINUTE).toISOString()],
     );
-    const bank = target.entries.turnOn(after[0]!.id);
-    assert.deepEqual(
-      [bank?.status.on, bank?.status.blocked, bank?.status.locked],
-      [true, true, true],
-    );
-    assert.throws(
-      () => target.entries.reveal(after[0]!.id),
-      (err) => err instanceof LockRefusalError && err.statusCode === 423,
-    );
+    clocks.now += 89 * MINUTE;
+    clocks.monotonic += 89 * MINUTE;
+    assert.throws(() => entries.reveal(forum), refused);
+    clocks.now += MINUTE;
+    clocks.monotonic += MINUTE;
+    assert.equal(entries.reveal(forum)?.text, texts[4]);
+    // With a time range lock, in its unlocked hours: Tuesday from 20:00.
+    assert.throws(() => entries.turnOff(bank), refused);
+    clocks.now = Date.parse("2026-12-01T20:30-05:00");
+    assert.equal(entries.turnOff(bank)?.status.on, false);
+    assert.equal(entries.reveal(bank)?.text, texts[0]);
+    // With an until-date lock, when its date passes.
+    assert.throws(() => entries.reveal(diary), refused);
+    clocks.now = Date.parse(until.until);
+    assert.equal(entries.reveal(diary)?.text, texts[2]);
   } finally {
     target.db.close();
   }
@@ -252,6 +287,7 @@ test("a backup restored after a wipe brings back every entry with its schedule a
   const again = await openStorage(targetDir.path, options);
   try {
     const diary = again.entries.list()[2]!;
+    assert.deepEqual([diary.lock, diary.status.on], [{ type: "none" }, false]);
     assert.equal(again.entries.reveal(diary.id)?.text, texts[2]);
   } finally {
     again.db.close();
@@ -278,7 +314,7 @@ test("a restore adds to the entries already here and leaves them unchanged", () 
     const listBefore = target.store.list();
     const linesBefore = linesOf(target.log);
 
-    assert.deepEqual(target.store.restore(file), { added: 2, unreadable: 0 });
+    assert.deepEqual(target.store.restore(file), { added: 2, on: 1, unreadable: 0 });
 
     // Not a byte of the rows that were here has changed.
     assert.deepEqual(rows(), rowsBefore);
@@ -288,7 +324,7 @@ test("a restore adds to the entries already here and leaves them unchanged", () 
     assert.deepEqual(
       list.map((entry) => [entry.name, entry.lock.type, entry.status.on]),
       [
-        ["Bank", "delay", false],
+        ["Bank", "delay", true],
         ["Bank", "timeRange", true],
         ["Notes", "none", false],
         ["Spare", "none", false],
@@ -298,19 +334,19 @@ test("a restore adds to the entries already here and leaves them unchanged", () 
       ...linesBefore,
       [undefined, { type: "restored", added: 2, unreadable: 0 }],
       ["Bank", { type: "added", restored: true }],
+      ["Bank", { type: "turnedOn" }],
       ["Notes", { type: "added", restored: true }],
     ]);
 
-    // The one that was locked still is; the copy beside it is readable.
-    assert.throws(
-      () => target.store.reveal(bank.id),
-      (err) => err instanceof LockRefusalError && err.statusCode === 423,
-    );
-    assert.equal(target.store.reveal(list[0]!.id)?.text, "from the backup");
+    // The one that was locked still is, and so is the one that came in on
+    // beside it. Those that are off are readable.
+    assert.throws(() => target.store.reveal(bank.id), refused);
+    assert.throws(() => target.store.reveal(list[0]!.id), refused);
+    assert.equal(target.store.reveal(list[2]!.id)?.text, "also from the backup");
     assert.equal(target.store.reveal(spare.id)?.text, "here and off");
 
     // Restoring the same file again adds its entries again.
-    assert.deepEqual(target.store.restore(file), { added: 2, unreadable: 0 });
+    assert.deepEqual(target.store.restore(file), { added: 2, on: 1, unreadable: 0 });
     assert.equal(target.store.count(), 6);
     assert.deepEqual(rows(), rowsBefore);
   } finally {
@@ -319,41 +355,130 @@ test("a restore adds to the entries already here and leaves them unchanged", () 
   }
 });
 
-test("a restore into the Coldbox the backup was made of adds copies, each one off", () => {
+test("a restore into the Coldbox the backup was made of is no way past a lock that is on", () => {
   const { db, store } = open(sourceDir.path);
   try {
     const bank = store.create("Bank", "hunter2", { type: "randomText", words: 3 });
     store.turnOn(bank.id);
-    assert.deepEqual(store.restore(store.backup().contents), { added: 1, unreadable: 0 });
+    const file = store.backup().contents;
+    assert.deepEqual(store.restore(file), { added: 1, on: 1, unreadable: 0 });
 
     const [first, second] = store.list();
     const copy = first?.id === bank.id ? second : first;
-    assert.deepEqual(copy?.lock, { type: "randomText", words: 3 });
-    assert.deepEqual(copy?.status, OFF);
+    assert.ok(copy);
+    assert.deepEqual(copy.lock, { type: "randomText", words: 3 });
+    // The copy is as blocked and as locked as the entry it is a copy of.
+    assert.deepEqual(held(copy), [true, true, true]);
+    assert.throws(() => store.reveal(copy.id), refused);
+    assert.throws(() => store.turnOff(copy.id), refused);
+    assert.throws(() => store.setLock(copy.id, { type: "none" }), refused);
+    assert.throws(() => store.reveal(bank.id), refused);
+
+    // Nor is a file changed to say that the entry was off: its text is
+    // bound to on and off, so that entry cannot be read and is left out.
+    const changed = file.replace('"on":true', '"on":false');
+    assert.notEqual(changed, file);
+    assert.deepEqual(store.restore(changed), { added: 0, on: 0, unreadable: 1 });
+    assert.equal(store.count(), 2);
+
+    // Typing its own words turns the copy off. The original stays on.
+    const words = store.startChallenge(copy.id);
+    assert.equal(store.turnOff(copy.id, words?.join(" "))?.status.on, false);
     assert.equal(store.reveal(copy.id)?.text, "hunter2");
-    assert.throws(() => store.reveal(bank.id), LockRefusalError);
+    assert.throws(() => store.reveal(bank.id), refused);
   } finally {
     db.close();
   }
 });
 
-test("an until-date lock whose date passed before the restore comes in as no lock", () => {
+test("an entry comes in on if it was on, and the hour of the restore says whether it is locked", () => {
   const source = open(sourceDir.path);
   const target = open(targetDir.path);
   try {
-    const ahead: Lock = { type: "until", until: "2026-12-20T14:00:00.000Z" };
+    // Tuesday at 21:00, in the lock's unlocked hours and outside the schedule's.
+    source.clocks.now = Date.parse("2026-12-01T21:00-05:00");
+    const { store } = source;
+    const on = store.create("On", "was on, and unlocked", TUESDAY_EVENINGS, TUESDAY_DAYTIME);
+    store.turnOn(on.id);
+    store.create("Off", "was off", TUESDAY_EVENINGS, TUESDAY_DAYTIME);
+    assert.deepEqual(store.list().map(held), [
+      [false, false, false],
+      [true, false, false],
+    ]);
+    const evening = store.backup().contents;
+    // Wednesday at 10:00: the one that is on is locked now, and not blocked.
+    source.clocks.now = Date.parse("2026-12-02T10:00-05:00");
+    assert.deepEqual(store.list().map(held), [
+      [false, false, false],
+      [true, false, true],
+    ]);
+    const morning = store.backup().contents;
+
+    // Restored at noon on Tuesday, inside both the locked and the blocked
+    // hours, the one that was on is locked and blocked, though it was
+    // neither when the backup was made.
+    assert.deepEqual(target.store.restore(evening), { added: 2, on: 1, unreadable: 0 });
+    const atNoon = target.store.list();
+    assert.deepEqual(
+      atNoon.map((entry) => [entry.name, ...held(entry)]),
+      [
+        ["Off", false, false, false],
+        ["On", true, true, true],
+      ],
+    );
+    assert.equal(target.store.reveal(atNoon[0]!.id)?.text, "was off");
+    assert.throws(() => target.store.reveal(atNoon[1]!.id), refused);
+    assert.throws(() => target.store.turnOff(atNoon[1]!.id), refused);
+    for (const entry of atNoon) target.store.delete(entry.id);
+
+    // Restored on Tuesday at 21:00, the one that was on and locked when the
+    // backup was made is on, and can be turned off as it could be there.
+    target.clocks.now = Date.parse("2026-12-08T21:00-05:00");
+    assert.deepEqual(target.store.restore(morning), { added: 2, on: 1, unreadable: 0 });
+    const atNine = target.store.list();
+    assert.deepEqual(
+      atNine.map((entry) => [entry.name, ...held(entry)]),
+      [
+        ["Off", false, false, false],
+        ["On", true, false, false],
+      ],
+    );
+    assert.equal(target.store.turnOff(atNine[1]!.id)?.status.on, false);
+  } finally {
+    source.db.close();
+    target.db.close();
+  }
+});
+
+test("an until-date lock whose date passed before the restore comes in as no lock, and off", () => {
+  const source = open(sourceDir.path);
+  const target = open(targetDir.path);
+  try {
+    const ahead: Lock & { type: "until" } = { type: "until", until: "2026-12-20T14:00:00.000Z" };
     source.store.turnOn(source.store.create("Ahead", "hunter2", ahead).id);
     const past: Lock = { type: "until", until: "2026-12-02T14:00:00.000Z" };
     source.store.turnOn(source.store.create("Past", "hunter3", past).id);
     const file = source.store.backup().contents;
 
     target.clocks.now = Date.parse("2026-12-05T12:00-05:00");
-    assert.deepEqual(target.store.restore(file), { added: 2, unreadable: 0 });
+    assert.deepEqual(target.store.checkRestore(file).on, 1);
+    assert.deepEqual(target.store.restore(file), { added: 2, on: 1, unreadable: 0 });
     const list = target.store.list();
     assert.deepEqual(
       list.map((entry) => [entry.name, entry.lock, entry.status]),
       [
-        ["Ahead", ahead, OFF],
+        [
+          "Ahead",
+          ahead,
+          {
+            on: true,
+            blocked: true,
+            locked: true,
+            canTurnOff: false,
+            blockChangesAt: ahead.until,
+            lockChangesAt: ahead.until,
+          },
+        ],
         ["Past", { type: "none" }, OFF],
       ],
     );
@@ -364,15 +489,23 @@ test("an until-date lock whose date passed before the restore comes in as no loc
 
     // Nothing is left for time to do to the lock that was already over.
     const lines = linesOf(target.log);
+    assert.deepEqual(lines, [
+      [undefined, { type: "restored", added: 2, unreadable: 0 }],
+      ["Ahead", { type: "added", restored: true }],
+      ["Ahead", { type: "turnedOn" }],
+      ["Past", { type: "added", restored: true }],
+    ]);
     target.store.settle();
     assert.deepEqual(linesOf(target.log), lines);
     assert.equal(target.store.reveal(list[1]!.id)?.text, "hunter3");
 
-    // The one whose date is still ahead locks until it once it is turned on.
-    assert.equal(target.store.turnOn(list[0]!.id)?.status.locked, true);
+    // The one whose date is still ahead came in on, and is locked until it.
+    assert.throws(() => target.store.reveal(list[0]!.id), refused);
+    assert.throws(() => target.store.turnOff(list[0]!.id), refused);
     target.clocks.now = Date.parse(ahead.until);
     target.store.settle();
     assert.deepEqual(linesOf(target.log).at(-1), ["Ahead", { type: "turnedOff", by: "date" }]);
+    assert.equal(target.store.reveal(list[0]!.id)?.text, "hunter2");
   } finally {
     source.db.close();
     target.db.close();
@@ -434,17 +567,19 @@ test("entries in a backup that cannot be read are left out, and counted", () => 
     assert.deepEqual(target.store.checkRestore(changed), {
       madeAt: "2026-12-01T17:00:00.000Z",
       incoming: 1,
+      on: 1,
       unreadable: 5,
       timeZone: NY,
     });
-    assert.deepEqual(target.store.restore(changed), { added: 1, unreadable: 5 });
+    assert.deepEqual(target.store.restore(changed), { added: 1, on: 1, unreadable: 5 });
     assert.deepEqual(
       target.store.list().map((entry) => [entry.name, entry.lock, entry.status]),
-      [["E", words, OFF]],
+      [["E", words, { on: true, blocked: true, locked: true, canTurnOff: true }]],
     );
     assert.deepEqual(linesOf(target.log), [
       [undefined, { type: "restored", added: 1, unreadable: 5 }],
       ["E", { type: "added", restored: true }],
+      ["E", { type: "turnedOn" }],
     ]);
   } finally {
     source.db.close();
@@ -533,7 +668,7 @@ test("no backup leaves without its line, and a restore that cannot be logged add
       ["Here"],
     );
     assert.deepEqual(linesOf(target.log), before);
-    assert.deepEqual(target.store.restore(file), { added: 3, unreadable: 0 });
+    assert.deepEqual(target.store.restore(file), { added: 3, on: 0, unreadable: 0 });
   } finally {
     source.db.close();
     target.db.close();

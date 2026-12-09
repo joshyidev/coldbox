@@ -108,7 +108,10 @@ export const api = {
   },
   /** What restoring `file`, a backup file's text, would do. Asking changes nothing. */
   checkRestore: (file: string) => callWithFile<RestoreCheckResponse>("/api/restore/check", file),
-  /** Adds the entries of `file`, a backup file's text, as new entries that start off. */
+  /**
+   * Adds the entries of `file`, a backup file's text, as new entries, each on
+   * or off as it was when the backup was made.
+   */
   restore: (file: string) => callWithFile<RestoreResponse>("/api/restore", file),
 };
 
