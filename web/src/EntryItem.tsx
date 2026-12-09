@@ -175,18 +175,8 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
     });
 
   const lockType = entry.lock.type;
-  const weekly = entry.schedule.type === "weekly";
   // Blue while blocked, amber while an entry that is on lets its text out.
   const state = blocked ? "blocked" : on ? "open" : "off";
-  const pill = locked
-    ? "Locked"
-    : blocked
-      ? "Blocked"
-      : on
-      ? "Open"
-      : lockType === "none" && !weekly
-        ? "No lock"
-        : "Off";
   // An entry that is off can always be turned on. One that is on can be
   // turned off whenever the server would take the change: a random text lock
   // shows its words first, and a delay lock starts its wait.
@@ -238,7 +228,7 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
         )}
         <span className="pill">
           {locked || blocked ? <LockIcon /> : <UnlockIcon />}
-          {pill}
+          {on ? "On" : "Off"}
         </span>
         <button
           type="button"
@@ -278,6 +268,7 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
       <SettingButtons
         schedule={entry.schedule}
         lock={entry.lock}
+        timeZone={timeZone}
         disabled={busy}
         onSchedule={() => setDialog("schedule")}
         onLock={() => setDialog("lock")}

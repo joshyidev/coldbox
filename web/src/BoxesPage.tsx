@@ -12,8 +12,8 @@ const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 export function BoxesPage() {
   const [data, setData] = useState<ListEntriesResponse | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  /** Whether the new entry form was opened or closed by hand. */
-  const [creating, setCreating] = useState<boolean | null>(null);
+  /** Whether the dialog to add an entry is open. */
+  const [creating, setCreating] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -56,8 +56,6 @@ export function BoxesPage() {
   const timeZone = data?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const entries = data?.entries ?? [];
   const isEmpty = data !== null && entries.length === 0;
-  // With nothing in the box yet, the form is the page.
-  const formOpen = isEmpty || creating === true;
   const blocked = entries.filter((e) => e.status.blocked).length;
 
   return (
@@ -71,28 +69,19 @@ export function BoxesPage() {
                 ...(blocked > 0 ? [`${blocked} blocked`] : []),
               ].join(" · ")}
         </p>
-        {!isEmpty && (
-          <button
-            type="button"
-            className="btn primary"
-            aria-expanded={formOpen}
-            onClick={() => setCreating(!formOpen)}
-          >
-            <PlusIcon />
-            New entry
-          </button>
-        )}
+        <button
+          type="button"
+          className="btn primary"
+          aria-haspopup="dialog"
+          onClick={() => setCreating(true)}
+        >
+          <PlusIcon />
+          New entry
+        </button>
       </div>
 
-      {formOpen && (
-        <NewEntryForm
-          onCreated={async () => {
-            setCreating(false);
-            await refresh();
-          }}
-          onCancel={isEmpty ? undefined : () => setCreating(false)}
-          timeZone={timeZone}
-        />
+      {creating && (
+        <NewEntryForm onCreated={refresh} onClose={() => setCreating(false)} />
       )}
 
       <section aria-labelledby="entries-heading">

@@ -30,9 +30,9 @@ export type LockDraft =
 
 export const LOCK_TYPE_LABELS: Record<LockType, string> = {
   none: "No lock",
-  timeRange: "Time range",
-  until: "Until a date",
-  randomText: "Random text",
+  timeRange: "Time Range",
+  until: "Timer",
+  randomText: "Random Text",
   delay: "Delay",
 };
 

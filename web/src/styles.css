@@ -354,18 +354,6 @@ textarea[aria-invalid="true"] {
   box-shadow: var(--shadow);
 }
 
-/* New entry */
-
-.new-entry {
-  display: grid;
-  gap: 0.875rem;
-  margin-bottom: 1rem;
-}
-
-.new-entry h2 {
-  font-size: 1rem;
-}
-
 /* Entries */
 
 .entries {

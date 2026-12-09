@@ -29,6 +29,14 @@ export function timeOf(minutes: number): string {
   return `${pad(Math.floor(minutes / 60) % 24)}:${pad(minutes % 60)}`;
 }
 
+/** An "HH:MM" time on the 12-hour clock, in a few characters: "9 AM", "5:30 PM". */
+export function shortTime(time: string): string {
+  const minutes = minutesOf(time);
+  const hour = Math.floor(minutes / 60);
+  const past = minutes % 60 === 0 ? "" : `:${String(minutes % 60).padStart(2, "0")}`;
+  return `${hour % 12 || 12}${past} ${hour < 12 ? "AM" : "PM"}`;
+}
+
 export function sameSegment(a: Segment, b: Segment): boolean {
   return a.day === b.day && a.start === b.start && a.end === b.end;
 }

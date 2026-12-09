@@ -63,16 +63,19 @@ export const api = {
   startChallenge: (id: string) => call<ChallengeResponse>("POST", `${entryUrl(id)}/lock/challenge`),
 };
 
-/** For example "Tue, Dec 1, 10:00 PM EST", in the server's time zone. */
-export function formatTime(iso: string, timeZone: string): string {
+/**
+ * For example "Tue, Dec 1, 10:00 PM EST", in the server's time zone. The
+ * short form leaves off the day of the week and the zone's name:
+ * "Dec 1, 10:00 PM".
+ */
+export function formatTime(iso: string, timeZone: string, { short = false } = {}): string {
   return new Date(iso).toLocaleString(undefined, {
     timeZone,
-    weekday: "short",
     month: "short",
     day: "numeric",
     hour: "numeric",
     minute: "2-digit",
-    timeZoneName: "short",
+    ...(!short && { weekday: "short" as const, timeZoneName: "short" as const }),
   });
 }
 
