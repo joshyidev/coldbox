@@ -213,7 +213,7 @@ export function EntryItem({ entry, timeZone, onChanged }: Props) {
               autoFocus
             />
             <button type="submit" className="btn primary" {...unavailableWhen(busy)}>
-              Save name
+              Save
             </button>
             <button type="button" className="btn ghost" onClick={() => setRenameDraft(null)}>
               Cancel
