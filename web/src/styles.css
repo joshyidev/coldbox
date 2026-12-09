@@ -5,28 +5,31 @@
  * in the header. Fonts are the system's own, so the page fetches nothing.
  */
 :root {
+  /* Each colour is its light value and its dark one. Which of the two shows
+     follows the system, unless the Theme setting names one (see theme.ts). */
   color-scheme: light dark;
 
-  --bg: #f2f4f7;
-  --surface: #fff;
-  --inset: #f0f3f6;
-  --line: #e1e6ec;
-  --line-strong: #cbd3dc;
-  --ink: #10171f;
-  --ink-2: #465362;
-  --ink-3: #6a7684;
-  --ice: #1f5fbf;
-  --ice-bg: #e9f1fd;
-  --ice-line: #c5d9f7;
-  --warm: #8f5400;
-  --warm-fill: #c77700;
-  --warm-bg: #fff4df;
-  --warm-line: #f0d8a4;
-  --danger: #c0282b;
-  --danger-bg: #fdeceb;
-  --danger-line: #f3c2c0;
-  --shadow: 0 1px 2px rgb(16 23 31 / 0.05);
-  --shadow-raised: 0 8px 24px rgb(16 23 31 / 0.14);
+  --bg: light-dark(#f2f4f7, #0b1015);
+  --surface: light-dark(#fff, #121920);
+  --inset: light-dark(#f0f3f6, #0e141a);
+  --line: light-dark(#e1e6ec, #212b35);
+  --line-strong: light-dark(#cbd3dc, #303c48);
+  --ink: light-dark(#10171f, #e7ecf1);
+  --ink-2: light-dark(#465362, #a7b2be);
+  --ink-3: light-dark(#6a7684, #7f8b98);
+  --ice: light-dark(#1f5fbf, #86bcff);
+  --ice-bg: light-dark(#e9f1fd, #12243a);
+  --ice-line: light-dark(#c5d9f7, #1f3d63);
+  --warm: light-dark(#8f5400, #f1b860);
+  --warm-fill: light-dark(#c77700, #f1b860);
+  --warm-bg: light-dark(#fff4df, #2b2110);
+  --warm-line: light-dark(#f0d8a4, #4d3a17);
+  --danger: light-dark(#c0282b, #ff8078);
+  --danger-bg: light-dark(#fdeceb, #321616);
+  --danger-line: light-dark(#f3c2c0, #5c2623);
+  /* A card has no shadow on a dark page. */
+  --shadow: 0 1px 2px light-dark(rgb(16 23 31 / 0.05), transparent);
+  --shadow-raised: 0 8px 24px light-dark(rgb(16 23 31 / 0.14), rgb(0 0 0 / 0.5));
 
   --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
@@ -36,29 +39,12 @@
   -webkit-font-smoothing: antialiased;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0b1015;
-    --surface: #121920;
-    --inset: #0e141a;
-    --line: #212b35;
-    --line-strong: #303c48;
-    --ink: #e7ecf1;
-    --ink-2: #a7b2be;
-    --ink-3: #7f8b98;
-    --ice: #86bcff;
-    --ice-bg: #12243a;
-    --ice-line: #1f3d63;
-    --warm: #f1b860;
-    --warm-fill: #f1b860;
-    --warm-bg: #2b2110;
-    --warm-line: #4d3a17;
-    --danger: #ff8078;
-    --danger-bg: #321616;
-    --danger-line: #5c2623;
-    --shadow: none;
-    --shadow-raised: 0 8px 24px rgb(0 0 0 / 0.5);
-  }
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
 }
 
 * {
@@ -352,6 +338,21 @@ textarea[aria-invalid="true"] {
   border-radius: 14px;
   background: var(--surface);
   box-shadow: var(--shadow);
+}
+
+/* The Settings page: a card for each setting, its name over its control. */
+
+.prefs {
+  display: grid;
+  gap: 0.75rem;
+  margin-top: 1.25rem;
+}
+
+/* As wide as its options need, not as the card is. */
+.pref select {
+  justify-self: start;
+  width: auto;
+  min-width: 8rem;
 }
 
 /* Entries */
