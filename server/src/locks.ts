@@ -12,6 +12,7 @@ import {
   type Lock,
   type LockType,
   type Schedule,
+  type ScheduleSummary,
   type TimeRange,
   type TimeRangeLock,
   type Weekday,
@@ -159,6 +160,16 @@ export function evaluateLock(state: LockState, clock: LockClock): LockEvaluation
 /** The hours of the week `schedule` blocks an entry that is on. */
 function blockedHours(schedule: Schedule): WeekHours {
   return schedule.type === "always" ? ALL_WEEK : compileRanges(schedule.blocks);
+}
+
+/** How much of the week `schedule` blocks an entry that is on, as the activity log keeps it. */
+export function summarizeSchedule(schedule: Schedule): ScheduleSummary {
+  if (schedule.type === "always") return { type: "always" };
+  const blocked = compileRanges(schedule.blocks).intervals.reduce(
+    (total, [from, to]) => total + (to - from),
+    0,
+  );
+  return { type: "weekly", minutes: blocked / MINUTE };
 }
 
 /** The hours of the week a time range lock keeps an entry that is on locked. */

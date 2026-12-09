@@ -1,4 +1,5 @@
 import type {
+  ActivityResponse,
   ChallengeResponse,
   CreateEntryRequest,
   EntrySummary,
@@ -65,6 +66,9 @@ export const api = {
   turnOn: (id: string) => call<EntrySummary>("POST", `${entryUrl(id)}/on`),
   /** New words to type for a random text lock; any shown before stop working. */
   startChallenge: (id: string) => call<ChallengeResponse>("POST", `${entryUrl(id)}/lock/challenge`),
+  /** The activity log's newest lines, or the ones older than the line with id `before`. */
+  listActivity: (before?: number) =>
+    call<ActivityResponse>("GET", `/api/activity${before === undefined ? "" : `?before=${before}`}`),
 };
 
 /**

@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react";
 /** The app's pages in tab order, each at its own address. */
 export const PAGES = [
   { path: "/", label: "Boxes" },
+  { path: "/activity", label: "Activity" },
   { path: "/settings", label: "Settings" },
   { path: "/about", label: "About" },
 ] as const;

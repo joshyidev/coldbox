@@ -1,5 +1,6 @@
 // Types and constants shared by the server and the web frontend.
 
+export * from "./activity.js";
 export * from "./locks.js";
 export * from "./time.js";
 

@@ -6,6 +6,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 import type {
+  ActivityResponse,
   ChallengeResponse,
   EntrySummary,
   ErrorResponse,
@@ -15,6 +16,7 @@ import type {
   Schedule,
 } from "@coldbox/shared";
 import { CLOCK_HEADER } from "@coldbox/shared";
+import { ActivityLog } from "../src/activity.ts";
 import { buildApp } from "../src/app.ts";
 import { openDatabase } from "../src/db.ts";
 import { EntryStore } from "../src/entries.ts";
@@ -34,12 +36,14 @@ beforeEach(async () => {
   clock = Date.parse("2026-12-01T12:00-05:00");
   monotonic = 0;
   db = openDatabase(dataDir.path);
+  const activity = new ActivityLog(db);
   store = new EntryStore(db, randomBytes(32), {
     now: () => clock,
     monotonic: () => monotonic,
     timeZone: "America/New_York",
+    activity,
   });
-  app = await buildApp({ entries: store });
+  app = await buildApp({ entries: store, activity });
 });
 
 afterEach(async () => {
@@ -234,9 +238,13 @@ test("every page address gets the frontend, so a tab survives a reload", async (
   const html = "<!doctype html><title>Coldbox</title>";
   await mkdir(webRoot);
   await writeFile(path.join(webRoot, "index.html"), html);
-  const withWeb = await buildApp({ entries: new EntryStore(db, randomBytes(32)), webRoot });
+  const withWeb = await buildApp({
+    entries: new EntryStore(db, randomBytes(32)),
+    activity: new ActivityLog(db),
+    webRoot,
+  });
   try {
-    for (const url of ["/", "/settings", "/about"]) {
+    for (const url of ["/", "/activity", "/settings", "/about"]) {
       const res = await withWeb.inject({ method: "GET", url });
       assert.equal(res.statusCode, 200, url);
       assert.match(String(res.headers["content-type"]), /^text\/html/, url);
@@ -584,4 +592,72 @@ test("an entry with a delay lock turns off when its wait ends, which moving the 
   const after = await reveal();
   assert.equal(after.statusCode, 200, after.body);
   assert.equal(after.json<RevealedEntry>().text, "hunter2");
+});
+
+test("the activity log lists what happened, newest first and a page at a time", async () => {
+  const empty = await app.inject({ method: "GET", url: "/api/activity" });
+  assert.deepEqual(empty.json<ActivityResponse>(), {
+    lines: [],
+    more: false,
+    timeZone: "America/New_York",
+  });
+
+  const entry = await createOn("Bank", "hunter2", undefined, {
+    type: "weekly",
+    blocks: [{ days: [2], start: "09:00", end: "17:00" }],
+  });
+  clock += MINUTE;
+  const blocked = await app.inject({ method: "POST", url: `/api/entries/${entry.id}/reveal` });
+  assert.equal(blocked.statusCode, 423);
+  await app.inject({ method: "POST", url: `/api/entries/${entry.id}/off` });
+  await app.inject({ method: "POST", url: `/api/entries/${entry.id}/reveal` });
+
+  const all = await app.inject({ method: "GET", url: "/api/activity" });
+  assert.equal(all.statusCode, 200, all.body);
+  assert.equal(all.headers["cache-control"], "no-store");
+  assert.equal(all.body.includes("hunter2"), false);
+  const { lines, more, timeZone } = all.json<ActivityResponse>();
+  assert.equal(timeZone, "America/New_York");
+  assert.equal(more, false);
+  const named = { id: entry.id, name: "Bank" };
+  assert.deepEqual(lines, [
+    { id: 6, at: "2026-12-01T17:01:00.000Z", entry: named, event: { type: "revealed" } },
+    { id: 5, at: "2026-12-01T17:01:00.000Z", entry: named, event: { type: "turnedOff", by: "owner" } },
+    { id: 4, at: "2026-12-01T17:01:00.000Z", entry: named, event: { type: "refused", action: "reveal" } },
+    { id: 3, at: "2026-12-01T17:00:00.000Z", entry: named, event: { type: "turnedOn" } },
+    {
+      id: 2,
+      at: "2026-12-01T17:00:00.000Z",
+      entry: named,
+      event: {
+        type: "scheduleChanged",
+        from: { type: "always" },
+        to: { type: "weekly", minutes: 480 },
+      },
+    },
+    { id: 1, at: "2026-12-01T17:00:00.000Z", entry: named, event: { type: "added" } },
+  ] satisfies ActivityResponse["lines"]);
+
+  const page = await app.inject({ method: "GET", url: "/api/activity?limit=2" });
+  assert.deepEqual(
+    page.json<ActivityResponse>().lines.map((line) => line.id),
+    [6, 5],
+  );
+  assert.equal(page.json<ActivityResponse>().more, true);
+  const older = await app.inject({ method: "GET", url: "/api/activity?limit=4&before=5" });
+  assert.deepEqual(
+    older.json<ActivityResponse>().lines.map((line) => line.id),
+    [4, 3, 2, 1],
+  );
+  assert.equal(older.json<ActivityResponse>().more, false);
+
+  for (const query of ["limit=0", "limit=501", "limit=ten", "before=0", "before=1.5"]) {
+    const bad = await app.inject({ method: "GET", url: `/api/activity?${query}` });
+    assert.equal(bad.statusCode, 400, query);
+  }
+  // The log is read through the API, never written.
+  for (const method of ["POST", "PUT", "PATCH", "DELETE"] as const) {
+    const write = await app.inject({ method, url: "/api/activity" });
+    assert.equal(write.statusCode, 404, method);
+  }
 });

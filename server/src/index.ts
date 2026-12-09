@@ -19,20 +19,27 @@ const timeZone = resolveTimeZone(process.env.TZ);
 // failing on the first request.
 const storage = await openStorage(dataDir, { timeZone });
 
-const app = await buildApp({ entries: storage.entries, webRoot, logger: true });
+const app = await buildApp({
+  entries: storage.entries,
+  activity: storage.activity,
+  webRoot,
+  logger: true,
+});
 
-// A delay lock's wait ends on the monotonic clock. Saving the entry as off
-// soon after means a restart once the wait is over does not undo it.
-const waits = setInterval(() => {
+// An entry turns off by itself when its delay lock's wait ends or its
+// until-date lock's date passes. Saving that soon after puts it in the
+// activity log when it happens, and means a restart once a wait is over does
+// not undo it.
+const settling = setInterval(() => {
   try {
-    storage.entries.settleWaits();
+    storage.entries.settle();
   } catch (err) {
-    app.log.error({ err }, "could not turn off an entry whose wait ended");
+    app.log.error({ err }, "could not save an entry that turned off by itself");
   }
 }, 1000);
-waits.unref();
+settling.unref();
 app.addHook("onClose", async () => {
-  clearInterval(waits);
+  clearInterval(settling);
   storage.db.close();
 });
 

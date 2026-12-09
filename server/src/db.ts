@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 export const DATABASE_FILE_NAME = "coldbox.db";
 
 /**
- * The one table. Entry names are stored in the clear: they are never hidden.
+ * The entries. Their names are stored in the clear: they are never hidden.
  * The text is stored only as AES-256-GCM ciphertext (crypto.ts, entries.ts).
  *
  * The schedule and the lock are JSON (locks.ts), and `lock_on` is whether the
@@ -13,7 +13,7 @@ export const DATABASE_FILE_NAME = "coldbox.db";
  * (entries.ts), so editing them here leaves the entry undecryptable rather
  * than readable.
  */
-const SCHEMA = `CREATE TABLE IF NOT EXISTS entries (
+const ENTRIES = `CREATE TABLE IF NOT EXISTS entries (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   nonce BLOB NOT NULL,
@@ -26,7 +26,32 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS entries (
   lock_on INTEGER NOT NULL CHECK (lock_on IN (0, 1))
 ) STRICT`;
 
-/** Opens the SQLite database in `dataDir`, creating it and its table if needed. */
+/**
+ * The activity log (activity.ts): a line for each thing that happened, with
+ * the entry's name as it was then and the event as JSON. A line about no
+ * single entry has no entry id or name.
+ *
+ * The log is append-only. AUTOINCREMENT never gives a removed line's id to a
+ * new one, and the triggers refuse any statement that would change or remove
+ * a line.
+ */
+const ACTIVITY = `CREATE TABLE IF NOT EXISTS activity (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at INTEGER NOT NULL,
+  entry_id TEXT,
+  entry_name TEXT,
+  event TEXT NOT NULL
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS activity_no_update BEFORE UPDATE ON activity
+BEGIN
+  SELECT RAISE(ABORT, 'The activity log is append-only.');
+END;
+CREATE TRIGGER IF NOT EXISTS activity_no_delete BEFORE DELETE ON activity
+BEGIN
+  SELECT RAISE(ABORT, 'The activity log is append-only.');
+END`;
+
+/** Opens the SQLite database in `dataDir`, creating it and its tables if needed. */
 export function openDatabase(dataDir: string): DatabaseSync {
   mkdirSync(dataDir, { recursive: true });
   const db = new DatabaseSync(path.join(dataDir, DATABASE_FILE_NAME));
@@ -35,7 +60,8 @@ export function openDatabase(dataDir: string): DatabaseSync {
     // ciphertext stays in the file's free pages, next to the key that
     // decrypts it.
     db.exec("PRAGMA secure_delete = ON");
-    db.exec(SCHEMA);
+    db.exec(ENTRIES);
+    db.exec(ACTIVITY);
   } catch (err) {
     db.close();
     throw err;

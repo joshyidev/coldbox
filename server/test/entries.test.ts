@@ -311,7 +311,7 @@ test("an until-date lock can be pushed later while locked, and not earlier", () 
   }
 });
 
-test("an until-date lock is no lock once its date has passed, and is saved that way at the next change", () => {
+test("an until-date lock is no lock once its date has passed, and is saved that way when the entry is next used", () => {
   let clock = Date.parse("2026-12-01T12:00-05:00");
   const { db, store } = openStore(() => clock);
   try {
@@ -323,12 +323,13 @@ test("an until-date lock is no lock once its date has passed, and is saved that 
     const [listed] = store.list();
     assert.deepEqual(listed?.lock, { type: "none" });
     assert.deepEqual(listed?.status, { on: false, blocked: false, locked: false, canTurnOff: false });
-    assert.equal(store.reveal(id)?.text, "hunter2");
-    // Reading and editing the text leave the row's lock as it was saved.
-    assert.deepEqual(store.update(id, { text: "hunter3" })?.lock, { type: "none" });
+    // Listing leaves the row as it was saved. Using the entry saves what the date did.
     assert.deepEqual(saved(), { lock: until, lock_on: 1 });
+    assert.equal(store.reveal(id)?.text, "hunter2");
+    assert.deepEqual(saved(), { lock: '{"type":"none"}', lock_on: 0 });
+    assert.deepEqual(store.update(id, { text: "hunter3" })?.lock, { type: "none" });
 
-    // Turned back on, the entry is saved with no lock, and its text still decrypts.
+    // Turned back on, the entry still has no lock, and its text still decrypts.
     const backOn = store.turnOn(id);
     assert.deepEqual(backOn?.lock, { type: "none" });
     assert.deepEqual(backOn?.status, { on: true, blocked: true, locked: false, canTurnOff: true });
@@ -482,16 +483,16 @@ test("a delay lock's wait ends on the monotonic clock, and the end is saved", ()
     clock = Date.parse("2026-12-08T12:00-05:00");
     monotonic += 59 * MINUTE;
     assert.throws(() => store.reveal(id), refused(423));
-    store.settleWaits();
+    store.settle();
     assert.equal(store.list()[0]?.status.on, true);
 
     monotonic += MINUTE;
-    assert.equal(store.reveal(id)?.text, "hunter2");
     assert.equal(store.list()[0]?.status.on, false);
     // The database still has the entry on until the wait is settled.
     assert.equal(lockOnInDatabase(db, id), 1);
-    store.settleWaits();
+    store.settle();
     assert.equal(lockOnInDatabase(db, id), 0);
+    assert.equal(store.reveal(id)?.text, "hunter2");
 
     // Settled, the entry stays off after a restart.
     const restarted = new EntryStore(db, key, { monotonic: () => 0, timeZone: NY });
@@ -510,7 +511,7 @@ test("a restart cancels a running wait, and so does turning the entry on", () =>
     assert.equal(typeof store.turnOff(id)?.status.lockChangesAt, "string");
     assert.equal(store.turnOn(id)?.status.lockChangesAt, undefined);
     monotonic += 60 * MINUTE;
-    store.settleWaits();
+    store.settle();
     assert.throws(() => store.reveal(id), refused(423));
 
     store.turnOff(id);
@@ -521,7 +522,7 @@ test("a restart cancels a running wait, and so does turning the entry on", () =>
       locked: true,
       canTurnOff: true,
     });
-    restarted.settleWaits();
+    restarted.settle();
     assert.throws(() => restarted.reveal(id), refused(423));
   } finally {
     db.close();
@@ -536,8 +537,8 @@ test("a wait that ends on an entry edited in the database file is reported once"
     store.turnOff(id);
     db.prepare("UPDATE entries SET lock = ? WHERE id = ?").run('{"type":"delay","minutes":2}', id);
     monotonic += MINUTE;
-    assert.throws(() => store.settleWaits(), DecryptionError);
-    store.settleWaits();
+    assert.throws(() => store.settle(), DecryptionError);
+    store.settle();
     assert.equal(lockOnInDatabase(db, id), 1);
   } finally {
     db.close();

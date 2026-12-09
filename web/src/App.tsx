@@ -1,5 +1,6 @@
 import { useEffect, type MouseEvent } from "react";
 import { AboutPage } from "./AboutPage";
+import { ActivityPage } from "./ActivityPage";
 import { BoxesPage } from "./BoxesPage";
 import { BoxIcon } from "./icons";
 import { navigate, PAGES, usePath, type Page } from "./router";
@@ -44,6 +45,8 @@ export function App() {
       <main>
         {current.path === "/" ? (
           <BoxesPage />
+        ) : current.path === "/activity" ? (
+          <ActivityPage />
         ) : current.path === "/settings" ? (
           <SettingsPage />
         ) : (

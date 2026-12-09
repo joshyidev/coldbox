@@ -1,10 +1,12 @@
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from "fastify";
 import fastifyStatic from "@fastify/static";
 import {
+  ACTIVITY_PAGE_MAX,
   CHALLENGE_ANSWER_MAX_LENGTH,
   CLOCK_HEADER,
   ENTRY_NAME_MAX_LENGTH,
   ENTRY_TEXT_MAX_LENGTH,
+  type ActivityResponse,
   type ChallengeResponse,
   type CreateEntryRequest,
   type EntrySummary,
@@ -17,12 +19,15 @@ import {
   type TurnOffRequest,
   type UpdateEntryRequest,
 } from "@coldbox/shared";
+import type { ActivityLog } from "./activity.ts";
 import { DecryptionError } from "./crypto.ts";
 import { DamagedEntryError, LockRefusalError, type EntryStore } from "./entries.ts";
 import { parseLock, parseSchedule } from "./locks.ts";
 
 export interface AppOptions {
   entries: EntryStore;
+  /** The log the entries write to, which the Activity page reads. */
+  activity: ActivityLog;
   /** Directory of the built frontend. Left out, only the API is served. */
   webRoot?: string;
   logger?: FastifyServerOptions["logger"];
@@ -55,7 +60,7 @@ const idParamsSchema = {
 const lockSchema = { type: "object" } as const;
 const scheduleSchema = { type: "object" } as const;
 
-export async function buildApp({ entries, webRoot, logger = false }: AppOptions) {
+export async function buildApp({ entries, activity, webRoot, logger = false }: AppOptions) {
   const app: FastifyInstance = Fastify({ logger });
 
   app.addHook("onRequest", async (request, reply) => {
@@ -123,9 +128,9 @@ export async function buildApp({ entries, webRoot, logger = false }: AppOptions)
     },
   );
 
-  // A POST rather than a GET: revealing text is an action (step 9 logs it),
-  // and a GET could be prefetched or cached. A blocked entry gets a 423 that
-  // says what the text is waiting for.
+  // A POST rather than a GET: revealing text is an action, which the activity
+  // log records, and a GET could be prefetched or cached. A blocked entry gets
+  // a 423 that says what the text is waiting for.
   app.post<{ Params: { id: string } }>(
     "/api/entries/:id/reveal",
     { schema: { params: idParamsSchema } },
@@ -245,6 +250,28 @@ export async function buildApp({ entries, webRoot, logger = false }: AppOptions)
       if (!words) return reply.code(404).send(noSuchEntry);
       return { words };
     },
+  );
+
+  // The activity log, newest lines first. `before` asks for the lines older
+  // than the one with that id, which is how the page asks for more.
+  app.get<{ Querystring: { before?: number; limit?: number } }>(
+    "/api/activity",
+    {
+      schema: {
+        querystring: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            before: { type: "integer", minimum: 1 },
+            limit: { type: "integer", minimum: 1, maximum: ACTIVITY_PAGE_MAX },
+          },
+        },
+      },
+    },
+    async (request): Promise<ActivityResponse> => ({
+      ...activity.list(request.query),
+      timeZone: entries.timeZone,
+    }),
   );
 
   if (webRoot !== undefined) {

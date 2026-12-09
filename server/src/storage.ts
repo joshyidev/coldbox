@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { ActivityLog } from "./activity.ts";
 import { DATABASE_FILE_NAME, openDatabase } from "./db.ts";
 import { countEntries, EntryStore, type EntryStoreOptions } from "./entries.ts";
 import { loadOrCreateKey, MissingKeyError, type StoredKey } from "./key.ts";
@@ -8,6 +9,7 @@ export interface Storage {
   db: DatabaseSync;
   key: StoredKey;
   entries: EntryStore;
+  activity: ActivityLog;
 }
 
 /**
@@ -19,7 +21,7 @@ export interface Storage {
  */
 export async function openStorage(
   dataDir: string,
-  options: EntryStoreOptions = {},
+  options: Omit<EntryStoreOptions, "activity"> = {},
 ): Promise<Storage> {
   const db = openDatabase(dataDir);
   try {
@@ -37,7 +39,8 @@ export async function openStorage(
         { cause: err },
       );
     }
-    return { db, key, entries: new EntryStore(db, key.key, options) };
+    const activity = new ActivityLog(db);
+    return { db, key, activity, entries: new EntryStore(db, key.key, { ...options, activity }) };
   } catch (err) {
     db.close();
     throw err;

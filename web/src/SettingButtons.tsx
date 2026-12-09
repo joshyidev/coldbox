@@ -53,7 +53,7 @@ function describeSchedule(schedule: Schedule): string {
 }
 
 /** The lock by its setting: its hours, its date, its words or its wait. */
-function describeLock(lock: Lock, timeZone: string, hour24: boolean): string {
+export function describeLock(lock: Lock, timeZone: string, hour24: boolean): string {
   switch (lock.type) {
     case "none":
       return "None";

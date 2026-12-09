@@ -33,6 +33,35 @@ test("entries survive a restart and decrypt under the same key", async () => {
   }
 });
 
+test("the activity log survives a restart, and a database from before it gets one", async () => {
+  const first = await openStorage(dataDir.path);
+  const { id } = first.entries.create("Bank", "correct horse battery staple");
+  first.entries.reveal(id);
+  first.db.close();
+
+  const second = await openStorage(dataDir.path);
+  assert.deepEqual(
+    second.activity.list().lines.map((line) => line.event.type),
+    ["revealed", "added"],
+  );
+  // The database as it was before the log: the entries and nothing else.
+  second.db.exec("DROP TABLE activity");
+  second.db.close();
+
+  const third = await openStorage(dataDir.path);
+  try {
+    assert.deepEqual(third.activity.list(), { lines: [], more: false });
+    assert.equal(third.entries.reveal(id)?.text, "correct horse battery staple");
+    assert.deepEqual(
+      third.activity.list().lines.map((line) => [line.entry?.name, line.event.type]),
+      [["Bank", "revealed"]],
+    );
+    assert.throws(() => third.db.exec("DELETE FROM activity"), /append-only/);
+  } finally {
+    third.db.close();
+  }
+});
+
 test("refuses to start when entries exist but the key file is gone", async () => {
   const first = await openStorage(dataDir.path);
   first.entries.create("Bank", "correct horse battery staple");
