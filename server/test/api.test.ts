@@ -657,11 +657,61 @@ test("the activity log lists what happened, newest first and a page at a time", 
     const bad = await app.inject({ method: "GET", url: `/api/activity?${query}` });
     assert.equal(bad.statusCode, 400, query);
   }
-  // The log is read through the API, never written.
-  for (const method of ["POST", "PUT", "PATCH", "DELETE"] as const) {
+  // The API reads the log and clears it, and never writes a line.
+  for (const method of ["POST", "PUT", "PATCH"] as const) {
     const write = await app.inject({ method, url: "/api/activity" });
     assert.equal(write.statusCode, 404, method);
   }
+  assert.equal((await app.inject({ method: "GET", url: "/api/activity" })).json().lines.length, 6);
+});
+
+test("clearing the activity log removes every line, at any time", async () => {
+  // Tuesday noon: inside the block, with a lock that is in force.
+  const entry = await createOn("Bank", "hunter2", { type: "delay", minutes: 90 }, {
+    type: "weekly",
+    blocks: [{ days: [2], start: "09:00", end: "17:00" }],
+  });
+  const blocked = await app.inject({ method: "POST", url: `/api/entries/${entry.id}/reveal` });
+  assert.equal(blocked.statusCode, 423);
+  const before = await app.inject({ method: "GET", url: "/api/activity" });
+  assert.equal(before.json<ActivityResponse>().lines.length, 5);
+
+  const cleared = await app.inject({ method: "DELETE", url: "/api/activity" });
+  assert.equal(cleared.statusCode, 204, cleared.body);
+  assert.equal(cleared.body, "");
+  const after = await app.inject({ method: "GET", url: "/api/activity" });
+  assert.deepEqual(after.json<ActivityResponse>(), {
+    lines: [],
+    more: false,
+    timeZone: "America/New_York",
+  });
+
+  // The entry is as it was: still on, blocked and locked. What happens next
+  // is logged, with ids that count on from the lines that went.
+  const list = await app.inject({ method: "GET", url: "/api/entries" });
+  assert.deepEqual(list.json<ListEntriesResponse>().entries, [entry]);
+  await app.inject({ method: "POST", url: `/api/entries/${entry.id}/reveal` });
+  const next = await app.inject({ method: "GET", url: "/api/activity" });
+  assert.deepEqual(next.json<ActivityResponse>().lines, [
+    {
+      id: 6,
+      at: "2026-12-01T17:00:00.000Z",
+      entry: { id: entry.id, name: "Bank" },
+      event: { type: "refused", action: "reveal" },
+    },
+  ]);
+
+  // Only the whole log is cleared: a line has no address of its own.
+  const one = await app.inject({ method: "DELETE", url: "/api/activity/6" });
+  assert.equal(one.statusCode, 404);
+  // A request from another site's page is refused, as every request is.
+  const foreign = await app.inject({
+    method: "DELETE",
+    url: "/api/activity",
+    headers: { origin: "https://example.com" },
+  });
+  assert.equal(foreign.statusCode, 403);
+  assert.equal((await app.inject({ method: "GET", url: "/api/activity" })).json().lines.length, 1);
 });
 
 test("a backup is sent as a file to save, and restored from the file's text", async () => {

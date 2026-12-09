@@ -86,6 +86,8 @@ export const api = {
   /** The activity log's newest lines, or the ones older than the line with id `before`. */
   listActivity: (before?: number) =>
     call<ActivityResponse>("GET", `/api/activity${before === undefined ? "" : `?before=${before}`}`),
+  /** Removes every line of the activity log. */
+  clearActivity: () => call<void>("DELETE", "/api/activity"),
   /** A new backup file of every entry and the key, with the name the server gives it. */
   makeBackup: async (): Promise<{ name: string; contents: Blob }> => {
     const res = await send("POST", "/api/backup");

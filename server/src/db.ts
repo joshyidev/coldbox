@@ -31,9 +31,10 @@ const ENTRIES = `CREATE TABLE IF NOT EXISTS entries (
  * the entry's name as it was then and the event as JSON. A line about no
  * single entry has no entry id or name.
  *
- * The log is append-only. AUTOINCREMENT never gives a removed line's id to a
- * new one, and the triggers refuse any statement that would change or remove
- * a line.
+ * The log is append-only: the triggers refuse any statement that would change
+ * or remove a line. The one way a line goes is with every other, when the
+ * owner clears the log (`clearActivity`). AUTOINCREMENT never gives a removed
+ * line's id to a new one, so the ids keep counting up after a clear.
  */
 const ACTIVITY = `CREATE TABLE IF NOT EXISTS activity (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -45,11 +46,31 @@ const ACTIVITY = `CREATE TABLE IF NOT EXISTS activity (
 CREATE TRIGGER IF NOT EXISTS activity_no_update BEFORE UPDATE ON activity
 BEGIN
   SELECT RAISE(ABORT, 'The activity log is append-only.');
-END;
-CREATE TRIGGER IF NOT EXISTS activity_no_delete BEFORE DELETE ON activity
+END`;
+
+const ACTIVITY_NO_DELETE = `CREATE TRIGGER IF NOT EXISTS activity_no_delete BEFORE DELETE ON activity
 BEGIN
   SELECT RAISE(ABORT, 'The activity log is append-only.');
 END`;
+
+/**
+ * Removes every line of the activity log. The trigger that refuses a DELETE
+ * is lifted for this one statement and put back in the same transaction, so
+ * the log is either emptied with the trigger in place again, or left as it
+ * was.
+ */
+export function clearActivity(db: DatabaseSync): void {
+  db.exec("BEGIN");
+  try {
+    db.exec("DROP TRIGGER IF EXISTS activity_no_delete");
+    db.exec("DELETE FROM activity");
+    db.exec(ACTIVITY_NO_DELETE);
+    db.exec("COMMIT");
+  } catch (err) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw err;
+  }
+}
 
 /** Opens the SQLite database in `dataDir`, creating it and its tables if needed. */
 export function openDatabase(dataDir: string): DatabaseSync {
@@ -62,6 +83,7 @@ export function openDatabase(dataDir: string): DatabaseSync {
     db.exec("PRAGMA secure_delete = ON");
     db.exec(ENTRIES);
     db.exec(ACTIVITY);
+    db.exec(ACTIVITY_NO_DELETE);
   } catch (err) {
     db.close();
     throw err;

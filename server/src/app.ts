@@ -282,6 +282,13 @@ export async function buildApp({ entries, activity, webRoot, logger = false }: A
     }),
   );
 
+  // Clears the log: every line is removed, at any time, whatever is blocked
+  // or locked.
+  app.delete("/api/activity", async (_request, reply) => {
+    activity.clear();
+    return reply.code(204).send();
+  });
+
   // A backup file of every entry and the key, sent as a download. A POST,
   // because each backup made is logged.
   app.post("/api/backup", async (_request, reply) => {

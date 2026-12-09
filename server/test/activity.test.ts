@@ -420,7 +420,7 @@ test("a change is not saved without its line, and no text is revealed without on
   }
 });
 
-test("the log cannot be changed or cleared, and its ids are never used again", () => {
+test("no statement of its own changes or removes the log's lines", () => {
   const { db, store, log } = open();
   try {
     const { id } = store.create("Bank", "hunter2");
@@ -436,6 +436,63 @@ test("the log cannot be changed or cleared, and its ids are never used again", (
       log.list().lines.map((line) => line.id),
       [2, 1],
     );
+  } finally {
+    db.close();
+  }
+});
+
+test("clearing the log removes every line, and its ids are never used again", () => {
+  const { db, store, log } = open();
+  try {
+    const { id } = store.create("Bank", "hunter2");
+    store.reveal(id);
+    log.clear();
+    assert.deepEqual(log.list(), { lines: [], more: false });
+    assert.deepEqual(db.prepare("SELECT * FROM activity").all(), []);
+
+    // The entry is as it was, and what happens next is logged as before,
+    // without a line for the clear.
+    assert.equal(store.reveal(id)?.text, "hunter2");
+    assert.deepEqual(
+      log.list().lines.map((line) => [line.id, line.entry?.name, line.event]),
+      [[3, "Bank", { type: "revealed" }]],
+    );
+    // A statement still cannot change or remove a line.
+    assert.throws(() => db.exec("UPDATE activity SET entry_name = 'Other'"), /append-only/);
+    assert.throws(() => db.exec("DELETE FROM activity"), /append-only/);
+    assert.equal(log.list().lines.length, 1);
+
+    // An empty log is cleared too, and is append-only afterwards as well.
+    log.clear();
+    log.clear();
+    assert.deepEqual(log.list(), { lines: [], more: false });
+    store.reveal(id);
+    assert.throws(() => db.exec("DELETE FROM activity"), /append-only/);
+    assert.deepEqual(
+      log.list().lines.map((line) => line.id),
+      [4],
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test("a clear that fails leaves every line, and the log still append-only", () => {
+  const { db, store, log } = open();
+  try {
+    store.create("Bank", "hunter2");
+    // Something else that stops the lines being removed, once the log's own
+    // trigger is out of the way.
+    db.exec(`CREATE TRIGGER in_the_way BEFORE DELETE ON activity
+      BEGIN SELECT RAISE(ABORT, 'Not now.'); END`);
+    assert.throws(() => log.clear(), /Not now/);
+    assert.equal(db.isTransaction, false);
+    db.exec("DROP TRIGGER in_the_way");
+
+    assert.deepEqual(linesOf(log), [["Bank", { type: "added" }]]);
+    assert.throws(() => db.exec("DELETE FROM activity"), /append-only/);
+    log.clear();
+    assert.deepEqual(linesOf(log), []);
   } finally {
     db.close();
   }

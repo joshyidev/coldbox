@@ -1,10 +1,12 @@
 // The activity log: an append-only history of what happened to the entries,
 // kept so that an attempt to get past a block or a lock is on the record. A
 // line holds the time, the entry's name as it was then and the event. It
-// never holds entry text.
+// never holds entry text. The owner can clear the log, which removes every
+// line at once.
 
 import type { DatabaseSync } from "node:sqlite";
 import { ACTIVITY_PAGE_SIZE, type ActivityEvent, type ActivityLine } from "@coldbox/shared";
+import { clearActivity } from "./db.ts";
 import { summarizeSchedule, type EntryAction, type LockState } from "./locks.ts";
 
 interface ActivityRow {
@@ -17,8 +19,9 @@ interface ActivityRow {
 }
 
 /**
- * Writes and reads the log's lines. There is no way to change or remove one:
- * the table's triggers refuse it (db.ts).
+ * Writes and reads the log's lines. There is no way to change one, or to
+ * remove one by itself: the table's triggers refuse it (db.ts). Clearing the
+ * log removes them all.
  */
 export class ActivityLog {
   readonly #db: DatabaseSync;
@@ -55,6 +58,11 @@ export class ActivityLog {
         : this.#db.prepare(`${select} WHERE id < ? ${newestFirst}`).all(before, limit + 1)
     ) as unknown as ActivityRow[];
     return { lines: rows.slice(0, limit).map(toLine), more: rows.length > limit };
+  }
+
+  /** Removes every line. Nothing is kept of them, and no line says that they went. */
+  clear(): void {
+    clearActivity(this.#db);
   }
 }
 

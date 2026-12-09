@@ -8,16 +8,22 @@ import type {
 import { formatMinutes } from "@coldbox/shared";
 import { api, entryCount, messageOf } from "./api";
 import { useNow } from "./clock";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { useHour24 } from "./hour24";
 import { describeLock } from "./SettingButtons";
 import { unavailableWhen } from "./unavailable";
 
-/** The activity log: what happened to each entry and when, newest first under its day. */
+/**
+ * The activity log: what happened to each entry and when, newest first under
+ * its day, and a button that clears it.
+ */
 export function ActivityPage() {
   const [log, setLog] = useState<ActivityResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** Whether older lines are being fetched. */
   const [fetching, setFetching] = useState(false);
+  /** Whether the dialog that asks before clearing the log is open. */
+  const [clearing, setClearing] = useState(false);
   const running = useRef(false);
   const hour24 = useHour24();
   // Often enough for "Today" to move on at midnight.
@@ -65,47 +71,78 @@ export function ActivityPage() {
     }
   };
 
+  const clear = async () => {
+    await api.clearActivity();
+    setLog((shown) => shown && { ...shown, lines: [], more: false });
+    setError(null);
+  };
+
   const timeZone = log?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const days = daysOf(log?.lines ?? [], timeZone);
   const today = dayOf(now, timeZone);
 
   return (
-    <div className="log">
-      <h2 className="sr-only">Activity</h2>
-      {log === null ? (
-        !error && <p className="muted">Loading…</p>
-      ) : days.length === 0 ? (
-        <p className="muted">Nothing yet. What happens to your entries is listed here.</p>
-      ) : (
-        days.map(({ day, lines }) => (
-          <section key={day} className="card log-day" aria-labelledby={`log-${day}`}>
-            <h3 id={`log-${day}`} className="tag">
-              {dayInWords(day, today)}
-            </h3>
-            <ul className="log-lines">
-              {lines.map((line) => (
-                <Line key={line.id} line={line} timeZone={timeZone} hour24={hour24} />
-              ))}
-            </ul>
-          </section>
-        ))
-      )}
-      {error && (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      )}
-      {log?.more && (
+    <>
+      <div className="page-bar log-bar">
         <button
           type="button"
-          className="btn log-older"
-          onClick={() => void showOlder()}
-          {...unavailableWhen(fetching)}
+          className="btn"
+          aria-haspopup="dialog"
+          onClick={() => setClearing(true)}
+          // With no line on the page there is nothing to clear.
+          {...unavailableWhen(days.length === 0)}
         >
-          Show older
+          Clear log
         </button>
+      </div>
+      <div className="log">
+        <h2 className="sr-only">Activity</h2>
+        {log === null ? (
+          !error && <p className="muted">Loading…</p>
+        ) : days.length === 0 ? (
+          <p className="muted">Nothing yet. What happens to your entries is listed here.</p>
+        ) : (
+          days.map(({ day, lines }) => (
+            <section key={day} className="card log-day" aria-labelledby={`log-${day}`}>
+              <h3 id={`log-${day}`} className="tag">
+                {dayInWords(day, today)}
+              </h3>
+              <ul className="log-lines">
+                {lines.map((line) => (
+                  <Line key={line.id} line={line} timeZone={timeZone} hour24={hour24} />
+                ))}
+              </ul>
+            </section>
+          ))
+        )}
+        {error && (
+          <p role="alert" className="error">
+            {error}
+          </p>
+        )}
+        {log?.more && (
+          <button
+            type="button"
+            className="btn log-older"
+            onClick={() => void showOlder()}
+            {...unavailableWhen(fetching)}
+          >
+            Show older
+          </button>
+        )}
+      </div>
+      {clearing && (
+        <ConfirmDialog
+          title="Clear the activity log?"
+          confirmLabel="Clear log"
+          danger
+          onConfirm={clear}
+          onClose={() => setClearing(false)}
+        >
+          <p>Every line will be removed. They cannot be recovered.</p>
+        </ConfirmDialog>
       )}
-    </div>
+    </>
   );
 }
 
@@ -255,11 +292,13 @@ function blockedInWords(schedule: ScheduleSummary): string {
 
 /**
  * The lines on the page with the newest from the server ahead of them. When
- * so many are new that some may be missing in between, the newest stand alone.
+ * so many are new that some may be missing in between, the newest stand
+ * alone. They do too when they are the whole log: lines the page still shows
+ * from before the log was cleared, in another tab, then go.
  */
 function withNewest(shown: ActivityResponse | null, newest: ActivityResponse): ActivityResponse {
   const first = shown?.lines[0];
-  if (!shown || !first) return newest;
+  if (!shown || !first || !newest.more) return newest;
   const added = newest.lines.filter((line) => line.id > first.id);
   if (added.length === newest.lines.length && newest.more) return newest;
   return { ...shown, timeZone: newest.timeZone, lines: [...added, ...shown.lines] };
