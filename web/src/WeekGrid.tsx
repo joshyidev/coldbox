@@ -1,7 +1,17 @@
 import { useState, type PointerEvent } from "react";
 import { timeZoneOffset, WEEKDAY_NAMES, type Weekday } from "@coldbox/shared";
+import { useHour24 } from "./hour24";
 import { CloseIcon } from "./icons";
-import { DAY, joinSegments, sameSegment, timeOf, WEEK_ORDER, type Segment } from "./week";
+import {
+  clockTime,
+  DAY,
+  joinSegments,
+  sameSegment,
+  timeOf,
+  timeSpan,
+  WEEK_ORDER,
+  type Segment,
+} from "./week";
 
 /** A dragged edge lands on a multiple of this many minutes. */
 const SNAP = 15;
@@ -38,8 +48,26 @@ interface Props {
  * resizes it, and a selected block is deleted with its button or the Delete
  * key. Blocks that come to touch or overlap become one.
  */
+/**
+ * A block's times, written on it. On the 12-hour clock they can be too long
+ * for one line of a day's column, so the end may drop to a second line.
+ */
+function BlockLabel({ start, end, hour24 }: { start: number; end: number; hour24: boolean }) {
+  return (
+    <span className="grid-block-label">
+      <span>
+        {clockTime(timeOf(start), hour24)}
+        {hour24 ? "–" : " –"}
+      </span>
+      {!hour24 && " "}
+      <span>{clockTime(timeOf(end), hour24)}</span>
+    </span>
+  );
+}
+
 export function WeekGrid({ segments, selected, onSelect, onChange, timeZone, now }: Props) {
   const [drag, setDrag] = useState<Drag | null>(null);
+  const hour24 = useHour24();
   const dragged = drag && draggedSegment(drag);
 
   const wall = new Date(now + timeZoneOffset(now, timeZone));
@@ -110,7 +138,7 @@ export function WeekGrid({ segments, selected, onSelect, onChange, timeZone, now
       <div className="grid-hours" aria-hidden="true">
         {HOUR_MARKS.map((hour) => (
           <span key={hour} style={{ top: percent(hour * 60) }}>
-            {timeOf(hour * 60)}
+            {clockTime(timeOf(hour * 60), hour24)}
           </span>
         ))}
       </div>
@@ -130,7 +158,7 @@ export function WeekGrid({ segments, selected, onSelect, onChange, timeZone, now
               // While an edge is dragged, the block is drawn where the drag has it.
               const { start, end } = resizing && dragged ? dragged : segment;
               const isSelected = selected !== null && sameSegment(segment, selected);
-              const times = `${timeOf(start)}–${timeOf(end)}`;
+              const times = timeSpan(timeOf(start), timeOf(end), hour24);
               return (
                 <div
                   key={segment.start}
@@ -139,7 +167,7 @@ export function WeekGrid({ segments, selected, onSelect, onChange, timeZone, now
                   data-end={segment.end}
                   tabIndex={0}
                   role="group"
-                  aria-label={`Blocked ${WEEKDAY_NAMES[day]} ${timeOf(start)} to ${timeOf(end)}`}
+                  aria-label={`Blocked ${WEEKDAY_NAMES[day]} ${clockTime(timeOf(start), hour24)} to ${clockTime(timeOf(end), hour24)}`}
                   title={times}
                   style={{ top: percent(start), height: percent(end - start) }}
                   onFocus={() => onSelect(segment)}
@@ -150,7 +178,7 @@ export function WeekGrid({ segments, selected, onSelect, onChange, timeZone, now
                   }}
                 >
                   <span className="grid-edge" data-edge="start" />
-                  {end - start >= ROOMY && <span className="grid-block-label">{times}</span>}
+                  {end - start >= ROOMY && <BlockLabel start={start} end={end} hour24={hour24} />}
                   {isSelected && !drag && end - start >= ROOMY && (
                     <button
                       type="button"
@@ -171,9 +199,7 @@ export function WeekGrid({ segments, selected, onSelect, onChange, timeZone, now
               className="grid-block is-drawing"
               style={{ top: percent(dragged.start), height: percent(dragged.end - dragged.start) }}
             >
-              <span className="grid-block-label">
-                {timeOf(dragged.start)}–{timeOf(dragged.end)}
-              </span>
+              <BlockLabel start={dragged.start} end={dragged.end} hour24={hour24} />
             </div>
           )}
           {day === today && <i className="grid-now" style={{ top: percent(minuteNow) }} />}

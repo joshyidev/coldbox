@@ -205,7 +205,10 @@ export type Decision =
        * entry must be off first. 423: the entry is blocked or locked.
        */
       status: 400 | 409 | 423;
+      /** Why, in a sentence or two. Any time in it is on the 24-hour clock. */
       reason: string;
+      /** The same with its times on the 12-hour clock, for a reader who asks for that. */
+      reason12: string;
       /** When what refused a 423 next changes by itself: the block ends, or the entry unlocks. */
       changesAt?: number;
     };
@@ -229,16 +232,24 @@ export function decide(current: LockState, action: EntryAction, clock: LockClock
   const blocked = (reason: string): Decision => ({
     allowed: false,
     status: 423,
-    reason: `${reason} ${whatTheTextNeeds(state, now, clock)}`,
+    ...onEachClock((hour12) => `${reason} ${whatTheTextNeeds(state, now, clock, hour12)}`),
     ...(now.blockChangesAt !== undefined && { changesAt: now.blockChangesAt }),
   });
-  const locked = (reason: string, needs = whatTheLockNeeds(state, now, clock)): Decision => ({
+  // Without `needs`, the refusal says what the lock is waiting for.
+  const locked = (reason: string, needs?: string): Decision => ({
     allowed: false,
     status: 423,
-    reason: `${reason} ${needs}`,
+    ...onEachClock(
+      (hour12) => `${reason} ${needs ?? whatTheLockNeeds(state, now, clock, hour12)}`,
+    ),
     ...(now.lockChangesAt !== undefined && { changesAt: now.lockChangesAt }),
   });
-  const conflict = (reason: string): Decision => ({ allowed: false, status: 409, reason });
+  const conflict = (reason: string): Decision => ({
+    allowed: false,
+    status: 409,
+    reason,
+    reason12: reason,
+  });
   const { schedule, lock, pending } = state;
 
   switch (action.type) {
@@ -293,7 +304,7 @@ export function decide(current: LockState, action: EntryAction, clock: LockClock
 
     case "setLock": {
       const problem = problemWithNewLock(action.lock, clock);
-      if (problem) return { allowed: false, status: 400, reason: problem };
+      if (problem) return { allowed: false, status: 400, reason: problem, reason12: problem };
       // A new lock starts when the entry is turned on, which asks first. So an
       // entry with no lock that is on gets another lock type only once it is off.
       if (lock.type === "none" && action.lock.type !== "none" && now.on) {
@@ -391,23 +402,41 @@ function loosenRefusal(current: Lock, next: Lock): string {
   }
 }
 
+/** A refusal's reason on the 24-hour clock and on the 12-hour one. */
+function onEachClock(reason: (hour12: boolean) => string): { reason: string; reason12: string } {
+  return { reason: reason(false), reason12: reason(true) };
+}
+
 /** What a blocked entry's text is waiting for, as a sentence. */
-function whatTheTextNeeds(state: LockState, now: LockEvaluation, clock: LockClock): string {
+function whatTheTextNeeds(
+  state: LockState,
+  now: LockEvaluation,
+  clock: LockClock,
+  hour12: boolean,
+): string {
   // A scheduled block ends by itself. Blocked at all times, the text waits
   // for the entry to be turned off, which is up to the lock.
   if (state.schedule.type === "weekly" && now.blockChangesAt !== undefined) {
-    return `The block ends ${formatInstant(now.blockChangesAt, clock.timeZone)}.`;
+    return `The block ends ${formatInstant(now.blockChangesAt, clock.timeZone, hour12)}.`;
   }
   if (!now.locked) return "It can be turned off now.";
   if (state.lock.type === "timeRange" && now.lockChangesAt !== undefined) {
-    return `It can be turned off from ${formatInstant(now.lockChangesAt, clock.timeZone)}.`;
+    return `It can be turned off from ${formatInstant(now.lockChangesAt, clock.timeZone, hour12)}.`;
   }
-  return whatTheLockNeeds(state, now, clock);
+  return whatTheLockNeeds(state, now, clock, hour12);
 }
 
 /** What a locked entry is waiting for, as a sentence. */
-function whatTheLockNeeds({ lock }: LockState, now: LockEvaluation, { timeZone }: LockClock): string {
-  const when = now.lockChangesAt === undefined ? undefined : formatInstant(now.lockChangesAt, timeZone);
+function whatTheLockNeeds(
+  { lock }: LockState,
+  now: LockEvaluation,
+  { timeZone }: LockClock,
+  hour12: boolean,
+): string {
+  const when =
+    now.lockChangesAt === undefined
+      ? undefined
+      : formatInstant(now.lockChangesAt, timeZone, hour12);
   switch (lock.type) {
     case "none":
       return "";
@@ -428,9 +457,10 @@ function whatTheLockNeeds({ lock }: LockState, now: LockEvaluation, { timeZone }
 
 const instantFormats = new Map<string, Intl.DateTimeFormat>();
 
-/** For example "Tue, Dec 1, 2026, 22:00 EST". */
-export function formatInstant(t: number, timeZone: string): string {
-  let format = instantFormats.get(timeZone);
+/** For example "Tue, Dec 1, 2026, 22:00 EST", or with `hour12` "Tue, Dec 1, 2026, 10:00 PM EST". */
+export function formatInstant(t: number, timeZone: string, hour12 = false): string {
+  const key = `${timeZone} ${hour12}`;
+  let format = instantFormats.get(key);
   if (!format) {
     format = new Intl.DateTimeFormat("en-US", {
       timeZone,
@@ -438,12 +468,12 @@ export function formatInstant(t: number, timeZone: string): string {
       year: "numeric",
       month: "short",
       day: "numeric",
-      hour: "2-digit",
+      hour: hour12 ? "numeric" : "2-digit",
       minute: "2-digit",
-      hourCycle: "h23",
+      hourCycle: hour12 ? "h12" : "h23",
       timeZoneName: "short",
     });
-    instantFormats.set(timeZone, format);
+    instantFormats.set(key, format);
   }
   return format.format(t);
 }

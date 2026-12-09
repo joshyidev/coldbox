@@ -96,6 +96,12 @@ export interface TurnOffRequest {
 export const CHALLENGE_ANSWER_MAX_LENGTH = 10_000;
 
 /**
+ * A request header that says which clock a refusal's times are to be written
+ * on. "12" asks for the 12-hour clock; without it they are on the 24-hour one.
+ */
+export const CLOCK_HEADER = "coldbox-clock";
+
+/**
  * A random text lock's challenge: the words to type to turn the entry off.
  * Asking again replaces them with new words.
  */

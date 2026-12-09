@@ -401,6 +401,7 @@ test("a reveal refused while blocked says what the text is waiting for", () => {
     allowed: false,
     status: 423,
     reason: "This entry is blocked. The block ends Tue, Dec 1, 2026, 17:00 EST.",
+    reason12: "This entry is blocked. The block ends Tue, Dec 1, 2026, 5:00 PM EST.",
     changesAt: Date.parse("2026-12-01T17:00-05:00"),
   });
   // Blocked at all times, the text waits for the entry to be turned off.
@@ -408,37 +409,44 @@ test("a reveal refused while blocked says what the text is waiting for", () => {
     allowed: false,
     status: 423,
     reason: "This entry is blocked. It can be turned off now.",
+    reason12: "This entry is blocked. It can be turned off now.",
   });
   assert.deepEqual(refusal("rangeUnlocked"), {
     allowed: false,
     status: 423,
     reason: "This entry is blocked. It can be turned off now.",
+    reason12: "This entry is blocked. It can be turned off now.",
   });
   assert.deepEqual(refusal("rangeLocked"), {
     allowed: false,
     status: 423,
     reason: "This entry is blocked. It can be turned off from Tue, Dec 1, 2026, 20:00 EST.",
+    reason12: "This entry is blocked. It can be turned off from Tue, Dec 1, 2026, 8:00 PM EST.",
   });
   assert.deepEqual(refusal("untilLocked"), {
     allowed: false,
     status: 423,
     reason: "This entry is blocked. It unlocks Thu, Dec 10, 2026, 09:00 EST.",
+    reason12: "This entry is blocked. It unlocks Thu, Dec 10, 2026, 9:00 AM EST.",
     changesAt: Date.parse("2026-12-10T09:00-05:00"),
   });
   assert.deepEqual(refusal("randomOn"), {
     allowed: false,
     status: 423,
     reason: "This entry is blocked. Typing 8 random words turns it off.",
+    reason12: "This entry is blocked. Typing 8 random words turns it off.",
   });
   assert.deepEqual(refusal("delayOn"), {
     allowed: false,
     status: 423,
     reason: "This entry is blocked. Asking to turn it off starts a wait of 1 hour.",
+    reason12: "This entry is blocked. Asking to turn it off starts a wait of 1 hour.",
   });
   assert.deepEqual(refusal("delayWaiting"), {
     allowed: false,
     status: 423,
     reason: "This entry is blocked. The wait ends Tue, Dec 1, 2026, 12:30 EST.",
+    reason12: "This entry is blocked. The wait ends Tue, Dec 1, 2026, 12:30 PM EST.",
     changesAt: Date.parse("2026-12-01T12:30-05:00"),
   });
 });

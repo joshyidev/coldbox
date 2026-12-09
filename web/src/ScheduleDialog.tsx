@@ -2,6 +2,7 @@ import { useId, useState, type KeyboardEvent } from "react";
 import { WEEKDAY_NAMES, type Schedule, type Weekday } from "@coldbox/shared";
 import { messageOf } from "./api";
 import { useNow } from "./clock";
+import { useHour24 } from "./hour24";
 import { PlusIcon } from "./icons";
 import { Modal } from "./Modal";
 import {
@@ -10,6 +11,7 @@ import {
   sameSegment,
   segmentsOf,
   timeOf,
+  timeSpan,
   WEEK_ORDER,
   type Segment,
 } from "./week";
@@ -55,6 +57,7 @@ export function ScheduleDialog({ title, schedule, locked, timeZone, onSave, onCl
   const typeName = useId();
   // Often enough for the mark for now.
   const now = useNow(30_000);
+  const hour24 = useHour24();
 
   const chooseType = (next: Schedule["type"]) => {
     setType(next);
@@ -147,7 +150,8 @@ export function ScheduleDialog({ title, schedule, locked, timeZone, onSave, onCl
           <div className="actions">
             {selected ? (
               <span className="statement">
-                {WEEKDAY_NAMES[selected.day]} {timeOf(selected.start)}–{timeOf(selected.end)}
+                {WEEKDAY_NAMES[selected.day]}{" "}
+                {timeSpan(timeOf(selected.start), timeOf(selected.end), hour24)}
               </span>
             ) : (
               <span className="hint">

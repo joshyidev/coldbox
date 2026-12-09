@@ -1,5 +1,6 @@
 import { timeZoneOffset, WEEKDAY_NAMES, type TimeRange } from "@coldbox/shared";
-import { DAY, segmentsOf, WEEK_ORDER } from "./week";
+import { useHour24 } from "./hour24";
+import { clockTime, DAY, segmentsOf, WEEK_ORDER } from "./week";
 
 interface Props {
   ranges: readonly TimeRange[];
@@ -17,13 +18,14 @@ interface Props {
  * server decides what they mean.
  */
 export function WeekStrip({ ranges, label, timeZone, now }: Props) {
+  const hour24 = useHour24();
   const segments = segmentsOf(ranges);
   const wall = now === undefined ? undefined : new Date(now + timeZoneOffset(now, timeZone));
   const today = wall?.getUTCDay();
   const minuteNow = wall ? wall.getUTCHours() * 60 + wall.getUTCMinutes() : 0;
 
   return (
-    <div className="week" role="img" aria-label={describeRanges(ranges, label)}>
+    <div className="week" role="img" aria-label={describeRanges(ranges, label, hour24)}>
       {WEEK_ORDER.map((day) => (
         <div key={day} className={day === today ? "week-day is-today" : "week-day"}>
           <div className="week-track">
@@ -48,14 +50,14 @@ export function WeekStrip({ ranges, label, timeZone, now }: Props) {
 }
 
 /** The ranges in words, for those who cannot see the strip. */
-function describeRanges(ranges: readonly TimeRange[], label: string): string {
+function describeRanges(ranges: readonly TimeRange[], label: string, hour24: boolean): string {
   const parts = ranges
     .filter((range) => range.days.length > 0)
     .map((range) => {
       const days = WEEK_ORDER.filter((day) => range.days.includes(day))
         .map((day) => WEEKDAY_NAMES[day].slice(0, 3))
         .join(", ");
-      return `${days} ${range.start} to ${range.end}`;
+      return `${days} ${clockTime(range.start, hour24)} to ${clockTime(range.end, hour24)}`;
     });
   return `${label}: ${parts.length > 0 ? parts.join("; ") : "never"}`;
 }

@@ -14,6 +14,7 @@ import type {
   RevealedEntry,
   Schedule,
 } from "@coldbox/shared";
+import { CLOCK_HEADER } from "@coldbox/shared";
 import { buildApp } from "../src/app.ts";
 import { openDatabase } from "../src/db.ts";
 import { EntryStore } from "../src/entries.ts";
@@ -267,6 +268,16 @@ test("a blocked and locked entry refuses with a 423 that says what it is waiting
     error: "This entry is blocked. It can be turned off from Tue, Dec 1, 2026, 20:00 EST.",
   } satisfies ErrorResponse);
   assert.equal(reveal.body.includes("hunter2"), false);
+  // A reader that asks for the 12-hour clock gets the time on it.
+  const reveal12 = await app.inject({
+    method: "POST",
+    url: `/api/entries/${entry.id}/reveal`,
+    headers: { [CLOCK_HEADER]: "12" },
+  });
+  assert.equal(reveal12.statusCode, 423);
+  assert.deepEqual(reveal12.json(), {
+    error: "This entry is blocked. It can be turned off from Tue, Dec 1, 2026, 8:00 PM EST.",
+  } satisfies ErrorResponse);
   const edit = await app.inject({
     method: "PATCH",
     url: `/api/entries/${entry.id}`,

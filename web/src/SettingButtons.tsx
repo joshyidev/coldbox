@@ -1,8 +1,9 @@
 import { formatMinutes, type Lock, type Schedule } from "@coldbox/shared";
 import { formatTime } from "./api";
+import { useHour24 } from "./hour24";
 import { CalendarIcon, LockIcon } from "./icons";
 import { unavailableWhen } from "./unavailable";
-import { daysInWords, segmentsOf, shortTime, WEEK_ORDER } from "./week";
+import { daysInWords, segmentsOf, timeSpan, WEEK_ORDER } from "./week";
 
 interface Props {
   schedule: Schedule;
@@ -25,6 +26,8 @@ export function SettingButtons({
   onSchedule,
   onLock,
 }: Props) {
+  const hour24 = useHour24();
+
   return (
     <div className="settings">
       <button type="button" className="setting" onClick={onSchedule} {...unavailableWhen(disabled)}>
@@ -35,7 +38,7 @@ export function SettingButtons({
       <button type="button" className="setting" onClick={onLock} {...unavailableWhen(disabled)}>
         <LockIcon />
         <span className="tag">Lock</span>
-        <b>{describeLock(lock, timeZone)}</b>
+        <b>{describeLock(lock, timeZone, hour24)}</b>
       </button>
     </div>
   );
@@ -50,7 +53,7 @@ function describeSchedule(schedule: Schedule): string {
 }
 
 /** The lock by its setting: its hours, its date, its words or its wait. */
-function describeLock(lock: Lock, timeZone: string): string {
+function describeLock(lock: Lock, timeZone: string, hour24: boolean): string {
   switch (lock.type) {
     case "none":
       return "None";
@@ -61,14 +64,14 @@ function describeLock(lock: Lock, timeZone: string): string {
         : `${daysInWords(lock.days)} `;
       const hours =
         lock.start !== lock.end
-          ? `${shortTime(lock.start)} – ${shortTime(lock.end)}`
+          ? timeSpan(lock.start, lock.end, hour24)
           : lock.start === "00:00"
             ? "all day"
-            : `${shortTime(lock.start)} – ${shortTime(lock.end)} the next day`;
+            : `${timeSpan(lock.start, lock.end, hour24)} the next day`;
       return `${lock.mode === "unlock" ? "Unlocked" : "Locked"} ${days}${hours}`;
     }
     case "until":
-      return `Until ${formatTime(lock.until, timeZone, { short: true })}`;
+      return `Until ${formatTime(lock.until, timeZone, { short: true, hour24 })}`;
     case "randomText":
       return `${lock.words} random ${lock.words === 1 ? "word" : "words"}`;
     case "delay":

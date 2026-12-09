@@ -1,6 +1,7 @@
 import { formatMinutes, type Lock, type Schedule } from "@coldbox/shared";
 import { formatTime } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { useHour24 } from "./hour24";
 import { rangeInWords } from "./week";
 
 type SomeLock = Exclude<Lock, { type: "none" }>;
@@ -18,7 +19,8 @@ interface Props {
 
 /** Asks before an entry with a lock is turned on, and says what the lock will hold it to. */
 export function TurnOnDialog({ name, lock, schedule, timeZone, onConfirm, onClose }: Props) {
-  const action = `Lock ${lockInWords(lock, timeZone)}`;
+  const hour24 = useHour24();
+  const action = `Lock ${lockInWords(lock, timeZone, hour24)}`;
   const hidden = hiddenText(schedule);
   return (
     <ConfirmDialog
@@ -33,18 +35,18 @@ export function TurnOnDialog({ name, lock, schedule, timeZone, onConfirm, onClos
         <li>Turn it off</li>
         <li>Loosen its lock or schedule, or change the lock type</li>
       </ul>
-      <p>{howItTurnsOff(lock, timeZone)}</p>
+      <p>{howItTurnsOff(lock, timeZone, hour24)}</p>
     </ConfirmDialog>
   );
 }
 
 /** The lock after "Lock", as in "Lock with 4 random words". */
-function lockInWords(lock: SomeLock, timeZone: string): string {
+function lockInWords(lock: SomeLock, timeZone: string, hour24: boolean): string {
   switch (lock.type) {
     case "timeRange":
       return "with a time range";
     case "until":
-      return `until ${formatTime(lock.until, timeZone)}`;
+      return `until ${formatTime(lock.until, timeZone, { hour24 })}`;
     case "randomText":
       return `with ${lock.words} random ${lock.words === 1 ? "word" : "words"}`;
     case "delay":
@@ -58,15 +60,15 @@ function hiddenText(schedule: Schedule): string | null {
   return schedule.blocks.length > 0 ? "See its text during its blocked hours" : null;
 }
 
-function howItTurnsOff(lock: SomeLock, timeZone: string): string {
+function howItTurnsOff(lock: SomeLock, timeZone: string, hour24: boolean): string {
   switch (lock.type) {
     case "timeRange":
       return lock.mode === "unlock"
-        ? `It can only be turned off ${rangeInWords(lock)}.`
-        : `It cannot be turned off ${rangeInWords(lock)}.`;
+        ? `It can only be turned off ${rangeInWords(lock, hour24)}.`
+        : `It cannot be turned off ${rangeInWords(lock, hour24)}.`;
     case "until":
       return (
-        `It turns off by itself on ${formatTime(lock.until, timeZone)}, ` +
+        `It turns off by itself on ${formatTime(lock.until, timeZone, { hour24 })}, ` +
         "and cannot be turned off before then."
       );
     case "randomText":

@@ -60,10 +60,13 @@ export class LockRefusalError extends Error {
    * itself (the block ends, or the entry unlocks), if it does.
    */
   readonly changesAt: number | undefined;
+  /** The message with its times on the 12-hour clock. */
+  readonly message12: string;
 
   constructor(decision: Extract<Decision, { allowed: false }>) {
     super(decision.reason);
     this.name = "LockRefusalError";
+    this.message12 = decision.reason12;
     this.statusCode = decision.status;
     this.changesAt = decision.changesAt;
   }

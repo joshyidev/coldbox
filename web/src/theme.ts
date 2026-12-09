@@ -1,26 +1,16 @@
 import { useSyncExternalStore } from "react";
+import { browserSetting } from "./stored";
 
-/** The Theme setting: the system's own colours, or one of the two whatever the system has. */
+/** The App theme setting: the system's own colours, or one of the two whatever the system has. */
 export type Theme = "system" | "light" | "dark";
 
-/**
- * Where the browser keeps the setting. "system" is kept as no item at all.
- * The script in index.html reads the same key before the first paint.
- */
-const KEY = "coldbox.theme";
-
-function stored(): Theme {
-  try {
-    const value = localStorage.getItem(KEY);
-    return value === "light" || value === "dark" ? value : "system";
-  } catch {
-    // The browser gives the page no storage.
-    return "system";
-  }
-}
-
-let current = stored();
-const listeners = new Set<() => void>();
+// "system" is kept as no item at all. The script in index.html reads the
+// same key before the first paint.
+const setting = browserSetting<Theme>(
+  "coldbox.theme",
+  (item) => (item === "light" || item === "dark" ? item : "system"),
+  (theme) => (theme === "system" ? null : theme),
+);
 
 /** Puts a theme on the page. The stylesheet does the rest from the attribute. */
 function show(theme: Theme) {
@@ -40,40 +30,15 @@ function show(theme: Theme) {
   }
 }
 
-function change(theme: Theme) {
-  current = theme;
-  show(theme);
-  for (const listener of listeners) listener();
-}
-
-/** Shows the stored theme, and follows the setting when another tab changes it. */
+/** Shows the stored theme, and each one the setting changes to. */
 export function startTheme() {
-  show(current);
-  window.addEventListener("storage", (event) => {
-    // A null key is the whole storage being cleared.
-    if (event.key === KEY || event.key === null) change(stored());
-  });
+  show(setting.get());
+  setting.subscribe(() => show(setting.get()));
 }
 
-/** Changes the setting, at once and for later visits from this browser. */
-export function setTheme(theme: Theme) {
-  try {
-    if (theme === "system") localStorage.removeItem(KEY);
-    else localStorage.setItem(KEY, theme);
-  } catch {
-    // Without storage the choice lasts until the page is closed.
-  }
-  change(theme);
-}
+export const setTheme = setting.set;
 
-function subscribe(onChange: () => void) {
-  listeners.add(onChange);
-  return () => {
-    listeners.delete(onChange);
-  };
-}
-
-/** The Theme setting, kept current when it changes here or in another tab. */
+/** The App theme setting, kept current when it changes here or in another tab. */
 export function useTheme(): Theme {
-  return useSyncExternalStore(subscribe, () => current);
+  return useSyncExternalStore(setting.subscribe, setting.get);
 }

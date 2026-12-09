@@ -1,4 +1,6 @@
+import { setHour24, useHour24 } from "./hour24";
 import { setTheme, useTheme, type Theme } from "./theme";
+import { clockTime } from "./week";
 
 const THEMES: readonly [Theme, string][] = [
   ["system", "System"],
@@ -6,9 +8,10 @@ const THEMES: readonly [Theme, string][] = [
   ["dark", "Dark"],
 ];
 
-/** The Settings page. It holds the theme. */
+/** The Settings page: the theme, and the clock that times are written on. */
 export function SettingsPage() {
   const theme = useTheme();
+  const hour24 = useHour24();
 
   return (
     <div className="prefs">
@@ -24,6 +27,21 @@ export function SettingsPage() {
             ))}
           </select>
         </label>
+        <div className="field">
+          <span id="hour24-name">Use 24-hour time</span>
+          <div className="pref-switch">
+            <button
+              type="button"
+              role="switch"
+              className="switch"
+              aria-checked={hour24}
+              aria-labelledby="hour24-name"
+              onClick={() => setHour24(!hour24)}
+            />
+            {/* One in the afternoon, as the page now writes it. */}
+            <span>{clockTime("13:00", hour24)}</span>
+          </div>
+        </div>
       </div>
     </div>
   );

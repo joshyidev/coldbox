@@ -340,7 +340,7 @@ textarea[aria-invalid="true"] {
   box-shadow: var(--shadow);
 }
 
-/* The Settings page: a card for each setting, its name over its control. */
+/* The Settings page: its settings in a card, each one's name over its control. */
 
 .prefs {
   display: grid;
@@ -348,11 +348,35 @@ textarea[aria-invalid="true"] {
   margin-top: 1.25rem;
 }
 
+.pref {
+  display: grid;
+  gap: 1.125rem;
+}
+
 /* As wide as its options need, not as the card is. */
 .pref select {
   justify-self: start;
   width: auto;
   min-width: 8rem;
+}
+
+/* A setting's switch, with what it gives beside it. */
+.pref-switch {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  font-size: 0.875rem;
+}
+
+/* It is no entry's, so its colour says nothing: on, it is the ink's. */
+.pref-switch .switch {
+  margin-top: 0;
+  --state-fill: var(--ink);
+}
+
+/* The knob stands out from the ink in both themes. */
+.pref-switch .switch[aria-checked="true"]::after {
+  background: var(--surface);
 }
 
 /* Entries */
@@ -1074,11 +1098,18 @@ html:has(dialog[open]) {
 .grid-block-label {
   position: absolute;
   top: 0.125rem;
+  bottom: 0.125rem;
   left: 0.25rem;
   right: 0.25rem;
   overflow: hidden;
-  white-space: nowrap;
   pointer-events: none;
+}
+
+/* The start and the end each stay whole; the end goes under the start when
+   the two do not fit side by side. */
+.grid-block-label span {
+  display: inline-block;
+  white-space: nowrap;
 }
 
 /* Room for the delete button. */

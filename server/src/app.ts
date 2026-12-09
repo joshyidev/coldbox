@@ -2,6 +2,7 @@ import Fastify, { type FastifyInstance, type FastifyServerOptions } from "fastif
 import fastifyStatic from "@fastify/static";
 import {
   CHALLENGE_ANSWER_MAX_LENGTH,
+  CLOCK_HEADER,
   ENTRY_NAME_MAX_LENGTH,
   ENTRY_TEXT_MAX_LENGTH,
   type ChallengeResponse,
@@ -68,7 +69,7 @@ export async function buildApp({ entries, webRoot, logger = false }: AppOptions)
   app.setErrorHandler((err, request, reply) => {
     if (err instanceof LockRefusalError) {
       return reply.code(err.statusCode).send({
-        error: err.message,
+        error: request.headers[CLOCK_HEADER] === "12" ? err.message12 : err.message,
         ...(err.changesAt !== undefined && { changesAt: new Date(err.changesAt).toISOString() }),
       } satisfies ErrorResponse);
     }

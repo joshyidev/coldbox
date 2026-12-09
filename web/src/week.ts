@@ -29,12 +29,22 @@ export function timeOf(minutes: number): string {
   return `${pad(Math.floor(minutes / 60) % 24)}:${pad(minutes % 60)}`;
 }
 
-/** An "HH:MM" time on the 12-hour clock, in a few characters: "9 AM", "5:30 PM". */
-export function shortTime(time: string): string {
+/**
+ * An "HH:MM" time as the page writes it: as it is on the 24-hour clock, and
+ * in a few characters on the 12-hour one ("9 AM", "5:30 PM").
+ */
+export function clockTime(time: string, hour24: boolean): string {
+  if (hour24) return time;
   const minutes = minutesOf(time);
   const hour = Math.floor(minutes / 60);
   const past = minutes % 60 === 0 ? "" : `:${String(minutes % 60).padStart(2, "0")}`;
   return `${hour % 12 || 12}${past} ${hour < 12 ? "AM" : "PM"}`;
+}
+
+/** From one "HH:MM" time to another: "09:00–17:00", or "9 AM – 5 PM". */
+export function timeSpan(start: string, end: string, hour24: boolean): string {
+  // Times with a space in them need room around the dash.
+  return `${clockTime(start, hour24)}${hour24 ? "–" : " – "}${clockTime(end, hour24)}`;
 }
 
 export function sameSegment(a: Segment, b: Segment): boolean {
@@ -114,14 +124,14 @@ export function daysInWords(days: readonly Weekday[]): string {
     .join(", ");
 }
 
-/** A time range in words: "Mon–Fri 09:00–17:00". */
-export function rangeInWords({ days, start, end }: TimeRange): string {
+/** A time range in words: "Mon–Fri 09:00–17:00", or "Mon–Fri 9 AM – 5 PM". */
+export function rangeInWords({ days, start, end }: TimeRange, hour24: boolean): string {
   // One that ends where it starts runs a whole day.
   const hours =
     start !== end
-      ? `${start}–${end}`
+      ? timeSpan(start, end, hour24)
       : start === "00:00"
         ? "all day"
-        : `${start}–${end} the next day`;
+        : `${timeSpan(start, end, hour24)} the next day`;
   return `${daysInWords(days)} ${hours}`;
 }

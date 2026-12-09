@@ -12,13 +12,17 @@ import type {
   TurnOffRequest,
   UpdateEntryRequest,
 } from "@coldbox/shared";
+import { CLOCK_HEADER } from "@coldbox/shared";
+import { hour24 } from "./hour24";
 
 async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
-  const init: RequestInit = { method };
+  // A refusal's times come on the clock the page writes its own on.
+  const headers: Record<string, string> = { [CLOCK_HEADER]: hour24() ? "24" : "12" };
+  const init: RequestInit = { method, headers };
   // The server rejects an empty body sent as JSON, so the header goes only
   // with a body.
   if (body !== undefined) {
-    init.headers = { "content-type": "application/json" };
+    headers["content-type"] = "application/json";
     init.body = JSON.stringify(body);
   }
   let res: Response;
@@ -64,17 +68,22 @@ export const api = {
 };
 
 /**
- * For example "Tue, Dec 1, 10:00 PM EST", in the server's time zone. The
- * short form leaves off the day of the week and the zone's name:
- * "Dec 1, 10:00 PM".
+ * For example "Tue, Dec 1, 10:00 PM EST", in the server's time zone, or
+ * "Tue, Dec 1, 22:00 EST" on the 24-hour clock. The short form leaves off the
+ * day of the week and the zone's name: "Dec 1, 10:00 PM".
  */
-export function formatTime(iso: string, timeZone: string, { short = false } = {}): string {
+export function formatTime(
+  iso: string,
+  timeZone: string,
+  { short = false, hour24 }: { short?: boolean; hour24: boolean },
+): string {
   return new Date(iso).toLocaleString(undefined, {
     timeZone,
     month: "short",
     day: "numeric",
-    hour: "numeric",
+    hour: hour24 ? "2-digit" : "numeric",
     minute: "2-digit",
+    hourCycle: hour24 ? "h23" : "h12",
     ...(!short && { weekday: "short" as const, timeZoneName: "short" as const }),
   });
 }
