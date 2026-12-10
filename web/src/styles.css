@@ -51,7 +51,16 @@
   box-sizing: border-box;
 }
 
+/* The scrollbar's space is kept whether or not the page scrolls, so the page
+   is the same width on a short tab, on a long one, and behind a dialog. */
+html {
+  scrollbar-gutter: stable;
+}
+
+/* As tall as the window at least, so that its background still fills the
+   window when a dialog gives the page behind it another one (see Dialogs). */
 body {
+  min-height: 100dvh;
   margin: 0;
   background: var(--bg);
   color: var(--ink);
@@ -886,9 +895,12 @@ textarea[aria-invalid="true"] {
 
 /* Dialogs */
 
-/* The page behind an open dialog stays where it is. */
+/* The page behind an open dialog stays where it is. The backdrop cannot reach
+   the space kept for the scrollbar, so that strip is given the backdrop's
+   colour over the page's, and the dimming runs to the window's edge. */
 html:has(dialog[open]) {
   overflow: hidden;
+  background: color-mix(in srgb, rgb(9 13 18) 55%, var(--bg));
 }
 
 .modal {
