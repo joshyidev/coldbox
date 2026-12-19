@@ -1,0 +1,4 @@
+# Shell scripts run inside the Linux container, where a CRLF line ending
+# breaks the shebang (the kernel looks for "/bin/sh\r"). Keep them LF on every
+# checkout, whatever core.autocrlf says.
+*.sh text eol=lf
